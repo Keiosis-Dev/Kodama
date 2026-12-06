@@ -97,7 +97,7 @@ public final class KodamaPerformance {
             "\nEstimated game budget: " + (b == 0 ? "below minimum" : String.format(Locale.US,"%.1f GiB",b/(double)KodamaMemoryPolicy.GIB)) +
             "\nMinimum: 6 GiB; Android reserve: at least 2 GiB." +
             "\nSustained performance: " + (supported(c)?(sustained(c)?"On":"Off"):"Not supported by Android on this device") +
-            "\nThis is a launch estimate, not a native memory limit. No continuous monitoring.";
+            "\nThis is a launch estimate, not a native memory limit. No continuous RAM monitoring. System GPU driver is the default; a missing or invalid configured package falls back to system.";
     }
 }
 '''
@@ -190,6 +190,190 @@ def stage(root):
     if notice.exists():
         with notice.open('a') as f: f.write('\nKodama 0.61 adds an ordinary launch-path RAM admission estimate, optional Android sustained-performance window hint and setup help links. Native allocator, driver selection, shader settings and direct external launch paths are unchanged. No device validation yet.\n')
     print('Kodama performance staged: '+str(len(hooks))+' launch helper(s); optional sustained performance; settings resources. Native engine unchanged.')
+    if (main/'java/io/github/zortos293/eden/utils/GameEngine.kt').is_file():
+        stage_engine(root)
+
+
+# Integration based on the actual pinned NX2 source archive, not guessed APIs.
+ARCHIVE_JAVA=r'''// SPDX-License-Identifier: GPL-3.0-or-later
+package org.kodama.ui;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+/** Cheap launch-time validation of a user-installed driver package, not a GPU compatibility benchmark. */
+public final class KodamaDriverArchive {
+    private KodamaDriverArchive() {}
+    public static boolean usable(File file, String name, String library, int minApi, int api) {
+        if (file == null || !file.isFile() || name == null || name.trim().isEmpty() ||
+            library == null || !library.matches("[A-Za-z0-9_.+-]+\\.so") || minApi < 0 || minApi > api) return false;
+        try (ZipFile zip = new ZipFile(file)) {
+            ZipEntry meta = zip.getEntry("meta.json"), lib = zip.getEntry(library);
+            if (meta == null || meta.isDirectory() || meta.getSize() <= 0 || meta.getSize() > 500000 ||
+                lib == null || lib.isDirectory() || lib.getSize() < 64) return false;
+            // ELF64, little endian, AArch64, shared object. Do not execute untrusted code to test it.
+            try (InputStream in = zip.getInputStream(lib)) {
+                byte[] h = new byte[20]; int off=0;
+                while (off<h.length) { int n=in.read(h,off,h.length-off); if(n<=0)return false; off+=n; }
+                return h[0]==0x7f && h[1]=='E' && h[2]=='L' && h[3]=='F' && h[4]==2 && h[5]==1 &&
+                    h[16]==3 && h[17]==0 && (h[18]&255)==183 && h[19]==0;
+            }
+        } catch (IOException | RuntimeException ex) { return false; }
+    }
+}
+'''
+
+def stage_engine(root):
+    main=root/'src/android/app/src/main'; p=main/'java/io/github/zortos293/eden'; banana=root/'src/android/banana'
+    changes={}
+    def change(path, old, new):
+        text=changes.get(path, path.read_text())
+        if text.count(old)!=1: raise ValueError('Pinned engine hook not found or ambiguous: '+str(path)+' : '+old[:100])
+        changes[path]=text.replace(old,new,1)
+    game=p/'utils/GameEngine.kt'
+    change(game,'        if (!usesNative(activity, game)) {','        if (!org.kodama.ui.KodamaPerformance.allowLaunch(activity)) return\n        if (!usesNative(activity, game)) {')
+    change(game,'        val driver = StringSetting.DRIVER_PATH.getString(needsGlobal)','        val driver = GpuDriverHelper.kodamaResolveDriverPath(StringSetting.DRIVER_PATH.getString(needsGlobal))')
+    helper=p/'utils/GpuDriverHelper.kt'
+    change(helper,'    fun getDrivers(): MutableList<Pair<String, GpuDriverMetadata>> {','''    // Check only the configured local package, never download or guess a GPU driver.
+    fun kodamaResolveDriverPath(path: String): String {
+        if (path.isBlank()) return ""
+        val file = File(path)
+        val usable = runCatching {
+            val meta = ZipFile(file).use { zip ->
+                val entry = zip.getEntry(META_JSON_FILENAME)
+                if (entry == null || entry.isDirectory || entry.size !in 1L..500000L) GpuDriverMetadata()
+                else zip.getInputStream(entry).use { GpuDriverMetadata(it, entry.size) }
+            }
+            org.kodama.ui.KodamaDriverArchive.usable(file, meta.name, meta.libraryName, meta.minApi, Build.VERSION.SDK_INT)
+        }.getOrDefault(false)
+        if (!usable) Log.info("[Kodama] Selected driver unavailable or invalid; using system driver for this launch")
+        return if (usable) path else ""
+    }
+
+    fun getDrivers(): MutableList<Pair<String, GpuDriverMetadata>> {''')
+    # Resolve per-game selection without rewriting its preference. Only the emulator path uses this installer.
+    vm=p/'model/DriverViewModel.kt'
+    old='''        val selectedDriverFile = File(StringSetting.DRIVER_PATH.getString())
+        val selectedDriverMetadata = GpuDriverHelper.customDriverSettingData
+        if (GpuDriverHelper.installedCustomDriverData == selectedDriverMetadata) {
+            setDriverReady()
+            return
+        }
+
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                if (selectedDriverMetadata.name == null) {
+                    GpuDriverHelper.installDefaultDriver()
+                    setDriverReady()
+                    return@withContext
+                }
+
+                if (selectedDriverFile.exists()) {
+                    GpuDriverHelper.installCustomDriver(selectedDriverFile)
+                } else {
+                    GpuDriverHelper.installDefaultDriver()
+                }
+                setDriverReady()
+            }
+        }'''
+    new='''        val configuredPath = StringSetting.DRIVER_PATH.getString()
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                try {
+                    val path = if (GpuDriverHelper.supportsCustomDriverLoading())
+                        GpuDriverHelper.kodamaResolveDriverPath(configuredPath) else ""
+                    val selected = if (path.isEmpty()) GpuDriverMetadata() else GpuDriverHelper.getMetadataFromZip(File(path))
+                    if (GpuDriverHelper.installedCustomDriverData != selected) {
+                        if (path.isEmpty() || !GpuDriverHelper.installCustomDriver(File(path))) {
+                            GpuDriverHelper.installDefaultDriver()
+                        }
+                    }
+                    true
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("Kodama", "Custom driver preparation failed; trying system driver", e)
+                    try {
+                        GpuDriverHelper.installDefaultDriver()
+                        true
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        android.util.Log.e("Kodama", "System driver preparation failed", failure)
+                        false
+                    }
+                }
+            }
+            if (loaded) {
+                val active = GpuDriverHelper.installedCustomDriverData
+                val systemTitle = EdenApplication.appContext.getString(R.string.system_gpu_driver)
+                _selectedDriverTitle.value = active.name ?: systemTitle
+                _selectedDriverVersion.value = active.version ?: NativeLibrary.getVulkanDriverVersion().takeIf { !it.isNullOrEmpty() } ?: systemTitle
+                _isDriverReady.value = true
+            } else {
+                android.widget.Toast.makeText(EdenApplication.appContext, "GPU driver initialization failed. Return to the library and check the driver settings.", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }'''
+    change(vm,old,new)
+    # Preserve user-imported files even if a file changes between validation and installation.
+    change(helper,'''        val metadata = getMetadataFromZip(driver)
+        if (metadata.name == null) {
+            driver.delete()
+            return false
+        }''','''        val metadata = getMetadataFromZip(driver)
+        if (metadata.name == null || metadata.minApi > Build.VERSION.SDK_INT) return false''')
+    change(helper,'!entry.isDirectory && entry.name.lowercase().contains(".json")','!entry.isDirectory && entry.name == META_JSON_FILENAME')
+    # Settings default off, existing explicit user choice remains. Disk shader cache stays enabled.
+    settings=main/'jni/android_settings.h'
+    change(settings,'show_performance_overlay{linkage, true,','show_performance_overlay{linkage, false,')
+    change(settings,'show_soc_overlay{linkage, true,','show_soc_overlay{linkage, false,')
+    frag=p/'fragments/EmulationFragment.kt'
+    change(frag,'    private fun updateShowStatsOverlay() {','    private fun updateShowStatsOverlay() {\n        perfStatsRunnable?.let { perfStatsUpdateHandler.removeCallbacks(it) }')
+    change(frag,'    private fun updateSocOverlay() {','    private fun updateSocOverlay() {\n        socRunnable?.let { socUpdateHandler.removeCallbacks(it) }')
+    change(frag,"File(\"/proc/self/statm\").readLines()[0].split(' ')[1].toLong() * 4096 / 1000000", "File(\"/proc/self/statm\").bufferedReader().use { it.readLine() }.split(' ')[1].toLong() * android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) / 1000000")
+    # Native gameplay runs in another process. Carry preference on intent; don't poll SharedPreferences.
+    launcher=root/'src/android/app/src/mainline/java/io/github/zortos293/eden/banana/BananaLauncher.kt'
+    change(launcher,'        HokkaidoBridge.play(activity, plan, themes, app != null && ThemeHelper.isNightMode(app))','''        HokkaidoBridge.play(activity, plan, themes, app != null && ThemeHelper.isNightMode(app),
+            org.kodama.ui.KodamaPerformance.sustained(activity))''')
+    bridge=banana/'src/main/java/dev/nxnative/android/HokkaidoBridge.java'
+    change(bridge,'public static void play(Context c, Plan plan, int[] themes, boolean night) {','public static void play(Context c, Plan plan, int[] themes, boolean night, boolean kodamaSustained) {')
+    change(bridge,'.putExtra(EXTRA_THEMES, themes).putExtra(EXTRA_NIGHT, night));','.putExtra(EXTRA_THEMES, themes).putExtra(EXTRA_NIGHT, night)\n                .putExtra("kodama_sustained", kodamaSustained));')
+    native=banana/'upstream/main/java/dev/nxnative/android/GameActivity.java'
+    change(native,'        super.onCreate(saved);\n        fitOrientation();','''        super.onCreate(saved);
+        android.os.PowerManager power = (android.os.PowerManager)getSystemService(POWER_SERVICE);
+        if (power != null && power.isSustainedPerformanceModeSupported()) {
+            getWindow().setSustainedPerformanceMode(getIntent().getBooleanExtra("kodama_sustained", false));
+        }
+        fitOrientation();''')
+    prefs=banana/'upstream/main/java/dev/nxnative/android/Prefs.java'
+    change(prefs,'getBoolean("overlay", true)','getBoolean("overlay", false)')
+    # Fix embedded diagnostic provider identity; use actual Context at URI construction instead of changing IDs elsewhere.
+    gradle=banana/'build.gradle.kts'
+    grad=gradle.read_text()
+    if grad.count('com.eden.eden_nx2')!=3: raise ValueError('Unexpected Banana application identity configuration')
+    changes[gradle]=grad.replace('com.eden.eden_nx2','org.kodama.emulator')
+    # Include selected palette in theme list also passed to Banana's in-game settings.
+    theme=p/'utils/ThemeHelper.kt'
+    change(theme,'''        return if (BooleanSetting.BLACK_BACKGROUNDS.getBoolean() && isNightMode(activity)) {
+            intArrayOf(base, R.style.ThemeOverlay_Eden_Dark)
+        } else {
+            intArrayOf(base)
+        }''','''        val baseThemes = if (BooleanSetting.BLACK_BACKGROUNDS.getBoolean() && isNightMode(activity)) {
+            intArrayOf(base, R.style.ThemeOverlay_Eden_Dark)
+        } else {
+            intArrayOf(base)
+        }
+        val kodamaTheme = org.kodama.ui.KodamaAppearance.style(activity)
+        return if (kodamaTheme != 0) baseThemes + kodamaTheme else baseThemes''')
+    changes[main/'java/org/kodama/ui/KodamaDriverArchive.java']=ARCHIVE_JAVA
+    for path,text in changes.items(): path.write_text(text)
+    notice=root/'KODAMA_PORT_NOTICE.md'
+    if notice.exists():
+        with notice.open('a') as f:
+            f.write('\nKodama 0.63 targets the audited upstream revision 54f8579b5fec8a6040b4eae9430fbce941b2a015. Adds launch-time driver archive checks and system fallback, RAM admission on the common engine start path, sustained-performance window hint for both engines, default-off diagnostics, and UI corrections. No automatic fastest-driver selection, native allocator cap or verified performance improvement. Upstream licenses and credits retained.\n')
+    print('Kodama 0.63: source-specific driver selection/fallback, native launch memory check, performance hint for both engines, diagnostic overlay defaults, provider identity and in-game palette staged.')
 
 
 def install(repo):
@@ -230,6 +414,28 @@ class Tests(unittest.TestCase):
             root=pathlib.Path(d); (root/'engine-port').mkdir(); (root/'engine-port/kodama_ui_update.py').touch(); (root/'.github/workflows').mkdir(parents=True)
             w=root/'.github/workflows/nx2-build.yml'; orig='      - uses: android-actions/setup-android@v4.0.3\n      - run: sudo apt-get install glslang-tools\n      - name: Integrate Kodama appearance\n      - name: Preserve source modifications\n      - name: Prepare SDL and check Kotlin\n      - name: Compile Kodama Android interface first\n'; w.write_text(orig)
             install(root); install(root); self.assertEqual(w.read_text().replace(STEP,''),orig); self.assertEqual(w.read_text().count(STEP),1)
+    def test_driver_archive(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d); (p/'KodamaDriverArchive.java').write_text(ARCHIVE_JAVA)
+            h=bytearray(64); h[:6]=b"\x7fELF\x02\x01"; h[16]=3; h[18]=183
+            for name,header,meta in [('good',h,True),('wrong',bytes(64),True),('nometa',h,False)]:
+                with zipfile.ZipFile(p/(name+'.zip'),'w') as z:
+                    if meta: z.writestr('meta.json','{}')
+                    z.writestr('libvulkan.so',header)
+            (p/'DriverTest.java').write_text('''import java.io.File; import org.kodama.ui.KodamaDriverArchive;
+public class DriverTest { static void check(boolean x){if(!x)throw new AssertionError();}
+public static void main(String[] args){File p=new File(args[0]); File good=new File(p,"good.zip");
+check(KodamaDriverArchive.usable(good,"Driver","libvulkan.so",33,36));
+check(!KodamaDriverArchive.usable(good,"Driver","libvulkan.so",37,36));
+check(!KodamaDriverArchive.usable(good,"Driver","../libvulkan.so",33,36));
+check(!KodamaDriverArchive.usable(good,"Driver","missing.so",33,36));
+check(!KodamaDriverArchive.usable(new File(p,"wrong.zip"),"Driver","libvulkan.so",33,36));
+check(!KodamaDriverArchive.usable(new File(p,"nometa.zip"),"Driver","libvulkan.so",33,36));
+check(!KodamaDriverArchive.usable(new File(p,"missing.zip"),"Driver","libvulkan.so",33,36));
+check(!KodamaDriverArchive.usable(good,null,"libvulkan.so",33,36)); }}''')
+            subprocess.run(['javac','-d',str(p),str(p/'KodamaDriverArchive.java'),str(p/'DriverTest.java')],check=True)
+            subprocess.run(['java','-cp',str(p),'DriverTest',str(p)],check=True)
     def test_memory_policy(self):
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d); (p/'KodamaMemoryPolicy.java').write_text(POLICY)

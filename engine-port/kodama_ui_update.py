@@ -49,8 +49,14 @@ public final class KodamaAppearance {
         return n >= 0 && n < NAMES.length ? n : 0;
     }
     static int accent(Context c) { return COLORS[selected(c)]; }
+    public static int style(Context c) {
+        int[] styles = {io.github.zortos293.eden.R.style.KodamaGold0, io.github.zortos293.eden.R.style.KodamaGold1,
+            io.github.zortos293.eden.R.style.KodamaGold2, io.github.zortos293.eden.R.style.KodamaGold3,
+            io.github.zortos293.eden.R.style.KodamaGold4, io.github.zortos293.eden.R.style.KodamaGold5};
+        return styles[selected(c)];
+    }
     public static void apply(Activity a) {
-        int id = a.getResources().getIdentifier("KodamaGold" + selected(a), "style", a.getPackageName());
+        int id = style(a);
         if (id != 0) a.getTheme().applyStyle(id, true);
     }
     static Activity activity(Context c) {
@@ -81,7 +87,7 @@ public final class KodamaAppearance {
         Intent intent = a.getIntent();
         if (intent == null || !Intent.ACTION_MAIN.equals(intent.getAction()) || a.isFinishing()) return;
         if (!SHOWN.compareAndSet(false,true)) return;
-        int image = a.getResources().getIdentifier("kodama_startup","drawable",a.getPackageName());
+        int image = io.github.zortos293.eden.R.drawable.kodama_startup;
         View content = a.findViewById(android.R.id.content);
         if (image == 0 || !(content instanceof ViewGroup)) return;
         ViewGroup parent = (ViewGroup)content;
@@ -128,8 +134,7 @@ public final class KodamaSettingsHeader extends AppCompatImageView {
         paint.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));
         paint.setColor(KodamaAppearance.accent(getContext()));
         paint.setTextSize(Math.min(30*sp,w/5f));
-        canvas.drawText("Kodama",w/2,h*0.38f,paint);
-        float left = w*0.15f, right = w*0.85f, top = h*0.52f, bottom = h*0.94f;
+        float left = w*0.08f, right = w*0.92f, top = h*0.12f, bottom = h*0.88f;
         paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth((isFocused()?2:1)*density);
         canvas.drawRoundRect(left,top,right,bottom,12*density,12*density,paint);
         paint.setStyle(Paint.Style.FILL);
@@ -195,7 +200,7 @@ def palette_xml(extra_attrs):
         values={'colorPrimary':gold,'colorOnPrimary':black,'colorPrimaryContainer':medium,'colorOnPrimaryContainer':light,
                 'colorSecondary':gold,'colorOnSecondary':black,'colorSecondaryContainer':medium,'colorOnSecondaryContainer':light,
                 'colorTertiary':gold,'colorOnTertiary':black,'colorTertiaryContainer':medium,'colorOnTertiaryContainer':light,
-                'colorSurface':black,'colorOnSurface':light,'colorSurfaceVariant':dark,'colorOnSurfaceVariant':light,
+                'colorSurface':black,'colorOnSurface':light,'colorOnBackground':light,'colorSurfaceVariant':dark,'colorOnSurfaceVariant':light,
                 'colorOutline':gold,'colorOutlineVariant':'#66532C','android:colorBackground':black,'android:windowBackground':black,
                 'android:statusBarColor':black,'android:navigationBarColor':black,'android:windowLightStatusBar':'false',
                 'android:windowLightNavigationBar':'false','android:colorAccent':gold,'colorControlActivated':gold}
@@ -231,11 +236,23 @@ def stage(root):
             if f.name=='fragment_home_settings.xml':
                 tree=ET.fromstring(text, parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
                 logos=[e for e in tree.iter() if e.get(A+'id','').split('/')[-1]=='logo_image']
-                if len(logos)!=1: raise ValueError('Unknown settings logo layout: '+str(f))
-                node=logos[0]
-                if not node.tag.endswith('ImageView'): raise ValueError('Settings logo is not an ImageView: '+str(f))
+                if len(logos)==1:
+                    node=logos[0]
+                    if not node.tag.endswith('ImageView'): raise ValueError('Settings logo is not an ImageView: '+str(f))
+                elif not logos:
+                    # Pinned NX2 uses a toolbar and RecyclerView, not an image header.
+                    containers=[e for e in tree.iter() if e.get(A+'id','').split('/')[-1]=='linear_layout_settings']
+                    toolbars=[e for e in tree.iter() if e.get(A+'id','').split('/')[-1]=='toolbar_home_settings']
+                    if len(containers)!=1 or len(toolbars)!=1: raise ValueError('Unknown settings layout: '+str(f))
+                    toolbar=toolbars[0]
+                    toolbar.set('{http://schemas.android.com/apk/res-auto}title','@string/kodama_brand_name')
+                    toolbar.set('{http://schemas.android.com/apk/res-auto}titleCentered','true')
+                    toolbar.set('{http://schemas.android.com/apk/res-auto}titleTextColor','?attr/colorPrimary')
+                    node=ET.Element(PACKAGE+'.KodamaSettingsHeader',{A+'id':'@+id/kodama_settings_controls',A+'layout_gravity':'center_horizontal'})
+                    containers[0].insert(0,node)
+                else: raise ValueError('Ambiguous settings logo layout: '+str(f))
                 node.tag=PACKAGE+'.KodamaSettingsHeader'
-                node.set(A+'layout_width','240dp'); node.set(A+'layout_height','100dp')
+                node.set(A+'layout_width','240dp'); node.set(A+'layout_height','64dp' if not logos else '100dp')
                 node.set(A+'layout_marginTop','12dp'); node.set(A+'layout_marginBottom','12dp')
                 node.attrib.pop(A+'layout_marginVertical',None)
                 node.attrib.pop(A+'src',None); node.attrib.pop('{http://schemas.android.com/apk/res-auto}srcCompat',None)
@@ -245,6 +262,15 @@ def stage(root):
                 if any(key in f.name for key in ('home','games','main','search','toolbar')):
                     out,n=re.subn(r'@drawable/(?:ic_yuzu_title|ic_yuzu_named|ic_eden_title|ic_eden_named)\b','@drawable/kodama_wordmark',out)
                     library+=n
+            if f.name=='fragment_games.xml':
+                tree=ET.fromstring(out, parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+                titles=[e for e in tree.iter() if e.get(A+'id','').split('/')[-1]=='title']
+                if len(titles)==1:
+                    titles[0].set(A+'text','@string/kodama_brand_name')
+                    titles[0].set(A+'textColor','?attr/colorPrimary')
+                    titles[0].set(A+'shadowColor','@android:color/transparent')
+                    titles[0].set(A+'shadowRadius','0')
+                    out=ET.tostring(tree,encoding='unicode')+'\n'
             if out!=text:
                 ET.fromstring(out); changes[f]=out
     if not settings: raise ValueError('Expected settings header was not found; inspect upstream layout')
