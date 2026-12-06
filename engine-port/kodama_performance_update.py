@@ -64,6 +64,12 @@ public final class KodamaPerformance {
     public static void setSustained(Context c, boolean enabled) {
         prefs(c).edit().putBoolean("sustained",enabled).apply();
     }
+    public static boolean automaticGraphics(Context c) {
+        return prefs(c).getBoolean("automatic_graphics", isS26Ultra());
+    }
+    public static void setAutomaticGraphics(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean("automatic_graphics", enabled).apply();
+    }
     private static ActivityManager.MemoryInfo snapshot(Context c) {
         ActivityManager manager = (ActivityManager)c.getSystemService(Context.ACTIVITY_SERVICE);
         if (manager == null) return null;
@@ -97,6 +103,7 @@ public final class KodamaPerformance {
             "\nEstimated game budget: " + (b == 0 ? "below minimum" : String.format(Locale.US,"%.1f GiB",b/(double)KodamaMemoryPolicy.GIB)) +
             "\nMinimum: 6 GiB; Android reserve: at least 2 GiB." +
             "\nSustained performance: " + (supported(c)?(sustained(c)?"On":"Off"):"Not supported by Android on this device") +
+            "\nAutomatic graphics for new native games: " + (automaticGraphics(c)?"On":"Off") +
             "\nThis is a launch estimate, not a native memory limit. No continuous RAM monitoring. System GPU driver is the default; a missing or invalid configured package falls back to system.";
     }
 }
@@ -118,9 +125,10 @@ public final class KodamaSetupHelp {
         Activity a=KodamaAppearance.activity(c);
         if (a==null || a.isFinishing()) return;
         new MaterialAlertDialogBuilder(a).setTitle("Kodama")
-            .setItems(new String[]{"Gold theme","Performance & memory","Switch 1 / Switch 2 setup resources"},(d,i)->{
+            .setItems(new String[]{"Gold theme","Performance & memory","Automatic graphics","Switch 1 / Switch 2 setup resources"},(d,i)->{
                 if(i==0) KodamaAppearance.choose(a);
                 else if(i==1) performance(a);
+                else if(i==2) graphics(a);
                 else resources(a);
             }).setNegativeButton(android.R.string.cancel,null).show();
     }
@@ -130,6 +138,12 @@ public final class KodamaSetupHelp {
             .setNegativeButton(android.R.string.cancel,null);
         if(KodamaPerformance.supported(a)) b.setPositiveButton(KodamaPerformance.sustained(a)?"Use standard mode":"Use sustained mode",(d,w)->KodamaPerformance.setSustained(a,!KodamaPerformance.sustained(a)));
         b.show();
+    }
+    private static void graphics(Activity a) {
+        new MaterialAlertDialogBuilder(a).setTitle("Automatic graphics")
+            .setSingleChoiceItems(new String[]{"Automatic — start eligible new native games at 720p","Keep existing defaults"}, KodamaPerformance.automaticGraphics(a)?0:1,
+                (d,i)->{ KodamaPerformance.setAutomaticGraphics(a,i==0); d.dismiss(); })
+            .setNegativeButton(android.R.string.cancel,null).show();
     }
     private static final String[] LABELS={"Switch 1 keys & firmware setup guide","Switch 2 engine setup / compatibility notes","Switch 1 system version information","Switch 2 system version information"};
     private static final String[] URLS={
@@ -224,6 +238,8 @@ public final class KodamaDriverArchive {
     }
 }
 '''
+
+GRAPHICS_POLICY = '// SPDX-License-Identifier: GPL-3.0-or-later\npackage dev.nxnative.android;\n\n/** Conservative first-start recommendation. Never changes an existing game or profile preset. */\nfinal class KodamaGraphicsPolicy {\n    private KodamaGraphicsPolicy() {}\n    static String initialWindow(String requested, boolean automatic, boolean firstStart,\n                                boolean ownResolution, boolean simpleWindowProfile) {\n        return automatic && firstStart && !ownResolution && simpleWindowProfile && "1920x1080".equals(requested)\n            ? "1280x720" : requested;\n    }\n}\n'
 
 def stage_engine(root):
     main=root/'src/android/app/src/main'; p=main/'java/io/github/zortos293/eden'; banana=root/'src/android/banana'
@@ -368,12 +384,51 @@ def stage_engine(root):
         val kodamaTheme = org.kodama.ui.KodamaAppearance.style(activity)
         return if (kodamaTheme != 0) baseThemes + kodamaTheme else baseThemes''')
     changes[main/'java/org/kodama/ui/KodamaDriverArchive.java']=ARCHIVE_JAVA
+    # 0.64: carry an explicit first-start policy flag through the native engine interface.
+    # A game config file, existing native settings, or a curated preset always wins.
+    change(game, 'engine.launch(activity, path, game.title, driver, game.saveDir, window, emulate)',
+        'engine.launch(activity, path, game.title, driver, game.saveDir, window, automatic, emulate)')
+    change(game, '        val (driver, window) = gameSettings(game, useCustom)',
+        '        val automatic = autoGraphics(activity, game)\n        val (driver, window) = gameSettings(game, useCustom)')
+    change(game, 'engine.prepareShaders(activity, path, game.title, driver, game.saveDir, window, emulate)',
+        'engine.prepareShaders(activity, path, game.title, driver, game.saveDir, window, automatic, emulate)')
+    change(game, '        val (driver, window) = gameSettings(game, true)',
+        '        val automatic = autoGraphics(activity, game)\n        val (driver, window) = gameSettings(game, true)')
+    change(game, '    private fun windowOf(setup: Int): String {',
+        '    private fun autoGraphics(context: Context, game: Game): Boolean =\n        org.kodama.ui.KodamaPerformance.automaticGraphics(context) &&\n            !SettingsFile.getCustomSettingsFile(game).exists()\n\n    private fun windowOf(setup: Int): String {')
+    iface=p/'utils/NativeEngineUi.kt'
+    old='        window: String,\n        emulate: () -> Unit'
+    text=iface.read_text()
+    if text.count(old)!=2: raise ValueError('Native engine interface changed')
+    changes[iface]=text.replace(old,'        window: String,\n        autoGraphics: Boolean,\n        emulate: () -> Unit')
+    text=changes[launcher]
+    if text.count(old)!=2: raise ValueError('Native launcher signatures changed')
+    text=text.replace(old,'        window: String,\n        autoGraphics: Boolean,\n        emulate: () -> Unit')
+    for old,new,count in [
+        ('        val window: String,\n        val emulate:', '        val window: String,\n        val autoGraphics: Boolean,\n        val emulate:',1),
+        ('Start(activity, gamePath, title, driverZip, saveDir, window, emulate)', 'Start(activity, gamePath, title, driverZip, saveDir, window, autoGraphics, emulate)',2),
+        ('                                start.window\n','                                start.window,\n                                start.autoGraphics\n',1)]:
+        if text.count(old)!=count: raise ValueError('Native launcher hook changed: '+old)
+        text=text.replace(old,new)
+    changes[launcher]=text
+    change(bridge,'String saveDir, String window) throws IOException {','String saveDir, String window, boolean autoGraphics) throws IOException {')
+    change(bridge, '            Prefs.gameWindow(c, id, window);',
+        '            Profile profile = Profile.of(id);\n'
+        '            boolean simpleWindow = profile != null && "window".equals(profile.resolution) && ResPresets.presets(profile).isEmpty();\n'
+        '            String chosen = KodamaGraphicsPolicy.initialWindow(window, autoGraphics,\n'
+        '                !Prefs.of(c).contains(given), Prefs.ownResolution(c, id), simpleWindow);\n'
+        '            if (!autoGraphics || Prefs.of(c).contains(given) || !Prefs.ownResolution(c, id)) {\n'
+        '                Prefs.gameWindow(c, id, chosen);\n'
+        '            }')
+    # Catch a driver archive that passed the cheap metadata check but failed actual installation.
+    change(bridge, '            driverName = installedDriver(c, new File(driverZip)).dir.getName();\n            GpuDriver.choice(c, id, driverName);', '            try {\n                driverName = installedDriver(c, new File(driverZip)).dir.getName();\n                GpuDriver.choice(c, id, driverName);\n            } catch (IOException | RuntimeException failure) {\n                android.util.Log.w("Kodama", "Native driver installation failed; using system driver", failure);\n                driverName = null;\n                GpuDriver.choice(c, id, GpuDriver.SYSTEM);\n            }')
+    changes[banana/'src/main/java/dev/nxnative/android/KodamaGraphicsPolicy.java']=GRAPHICS_POLICY
     for path,text in changes.items(): path.write_text(text)
     notice=root/'KODAMA_PORT_NOTICE.md'
     if notice.exists():
         with notice.open('a') as f:
-            f.write('\nKodama 0.63 targets the audited upstream revision 54f8579b5fec8a6040b4eae9430fbce941b2a015. Adds launch-time driver archive checks and system fallback, RAM admission on the common engine start path, sustained-performance window hint for both engines, default-off diagnostics, and UI corrections. No automatic fastest-driver selection, native allocator cap or verified performance improvement. Upstream licenses and credits retained.\n')
-    print('Kodama 0.63: source-specific driver selection/fallback, native launch memory check, performance hint for both engines, diagnostic overlay defaults, provider identity and in-game palette staged.')
+            f.write('\nKodama 0.64 targets the audited upstream revision 54f8579b5fec8a6040b4eae9430fbce941b2a015. Adds launch-time driver archive checks and system fallback, RAM admission on the common engine start path, sustained-performance window hint for both engines, default-off diagnostics, and UI corrections. Adds a conservative first-launch native graphics recommendation for plain window profiles and system fallback if native driver installation fails. No automatic fastest-driver selection, native allocator cap or verified performance improvement. Upstream licenses and credits retained.\n')
+    print('Kodama 0.64: source-specific driver fallback, first-start graphics policy, native launch memory check, performance hints, diagnostic defaults and palette staged.')
 
 
 def install(repo):
@@ -436,6 +491,22 @@ check(!KodamaDriverArchive.usable(new File(p,"missing.zip"),"Driver","libvulkan.
 check(!KodamaDriverArchive.usable(good,null,"libvulkan.so",33,36)); }}''')
             subprocess.run(['javac','-d',str(p),str(p/'KodamaDriverArchive.java'),str(p/'DriverTest.java')],check=True)
             subprocess.run(['java','-cp',str(p),'DriverTest',str(p)],check=True)
+    def test_graphics_policy(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d); (p/'KodamaGraphicsPolicy.java').write_text(GRAPHICS_POLICY)
+            (p/'GraphicsTest.java').write_text('''package dev.nxnative.android;
+public class GraphicsTest {
+ public static void main(String[] args) {
+  for (String window : new String[]{"1920x1080", "original", "1280x720", "2560x1440", null})
+   for(int bits=0;bits<16;bits++) {
+    String actual=KodamaGraphicsPolicy.initialWindow(window,(bits&1)!=0,(bits&2)!=0,(bits&4)!=0,(bits&8)!=0);
+    String expected=bits==11 && "1920x1080".equals(window)?"1280x720":window;
+    if(!java.util.Objects.equals(actual,expected)) throw new AssertionError(bits+":"+window+":"+actual);
+   }
+ }
+}''')
+            subprocess.run(['javac','-d',str(p),str(p/'KodamaGraphicsPolicy.java'),str(p/'GraphicsTest.java')],check=True)
+            subprocess.run(['java','-cp',str(p),'dev.nxnative.android.GraphicsTest'],check=True)
     def test_memory_policy(self):
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d); (p/'KodamaMemoryPolicy.java').write_text(POLICY)
