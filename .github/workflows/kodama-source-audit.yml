@@ -1,0 +1,24 @@
+name: Kodama engine integration source
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned engine source
+        run: |
+          git clone --depth 1 --branch v1.0.0 https://github.com/eden-nx2/eden-nx2.git "$RUNNER_TEMP/kodama-audit"
+          git -C "$RUNNER_TEMP/kodama-audit" rev-parse HEAD
+      - name: Export Android and graphics integration sources
+        run: |
+          python3 engine-port/kodama_source_audit.py --export "$RUNNER_TEMP/kodama-audit" "$GITHUB_WORKSPACE/kodama-source-evidence"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kodama-engine-integration-source
+          path: kodama-source-evidence/
+          if-no-files-found: error
+          retention-days: 7

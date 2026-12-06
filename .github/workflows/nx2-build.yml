@@ -36,6 +36,10 @@ jobs:
         run: |
           python3 engine-port/kodama_ui_update.py --test
           python3 engine-port/kodama_ui_update.py --stage "$RUNNER_TEMP/kodama-nx2"
+      - name: Integrate Kodama performance and setup help
+        run: |
+          python3 engine-port/kodama_performance_update.py --test
+          python3 engine-port/kodama_performance_update.py --stage "$RUNNER_TEMP/kodama-nx2"
       - name: Preserve source modifications
         run: |
           git -C "$RUNNER_TEMP/kodama-nx2" add -N -- .
