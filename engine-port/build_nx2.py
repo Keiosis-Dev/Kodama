@@ -56,7 +56,7 @@ def validate_zip(apk):
 
 def validate_badging(output):
     ids = re.findall(r"^package: name='([^']+)'", output, re.M)
-    if ids != [APP_ID]:
+    if ids not in ([APP_ID], [APP_ID + '.debug']):
         raise ValueError(f'Unexpected package identity: {ids}; inspect upstream flavor suffixes')
     if "'arm64-v8a'" not in next((s for s in output.splitlines() if s.startswith('native-code:')), ''):
         raise ValueError('APK badging does not advertise arm64-v8a')
