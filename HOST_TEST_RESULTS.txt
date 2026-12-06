@@ -1,0 +1,9 @@
+Kodama v0.50 targeted build-preparation checks
+PASS shell syntax checks for build and CI signing scripts
+PASS synthetic APK structure, ARM64 alignment, wrong ABI and altered fixtures tests
+PASS synthetic badging identity and negative tests
+PASS ephemeral and persistent CI signing modes with locally generated disposable test key; malformed input preserves existing key
+PASS failed SDK preflight clears stale publish outputs and exits 2
+PASS workflow YAML parse
+BLOCKED: Android SDK/NDK and Gradle unavailable; APK not compiled, workflow not executed; device and gameplay unverified.
+Native host regression suites not rerun. No signing keys packaged.

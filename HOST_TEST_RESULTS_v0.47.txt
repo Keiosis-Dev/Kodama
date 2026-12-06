@@ -1,0 +1,6 @@
+Kodama v0.47 targeted validation (host Linux)
+PASS test_player_profiles.java — JNI guest counters, profile persistence, default save compatibility, separate backup data, captured ownership, invalid profile/registry rejection, recovery
+PASS test_local_game_store.java — library cache, isolated backups, failed imports and limits
+PASS test_guest_save_persistence.java — JNI guest save persistence, cancellation and rollback
+PASS test_save_recovery.java — integrity, previous generation, corrupt-save refusal, legacy migration, interrupted backup
+Four targeted suites passed. Native file_boot_jni compiled with -Wall -Wextra -Werror. Full regression suite not rerun. Android build and physical device tests not performed.

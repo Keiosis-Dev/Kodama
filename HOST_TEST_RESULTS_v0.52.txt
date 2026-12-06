@@ -1,0 +1,8 @@
+PASS NRO artwork metadata, empty assets, truncated ranges, overlap and size limits
+PASS Library index tests
+PASS game file extension policy
+PASS persistent library, isolated save backups, failed imports, limits, and cache validation
+PASS APK ARM64 ELF alignment and original bundled fixtures (including negative cases)
+PASS APK identity, launcher, version and SDK (including negative cases)
+Android preflight BLOCKED: Set ANDROID_HOME to an installed Android SDK.
+Android artwork decode, UI, and commercial game execution unverified. Full regression suite not rerun.

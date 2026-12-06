@@ -1,0 +1,20 @@
+Kodama v0.54 targeted C++17 tests (-Wall -Wextra -Werror, UBSan, no sanitizer recovery)
+PASS test_threads
+PASS test_sync
+PASS test_core
+SIMD: 4000 logical cases, 512 immediate cases, memory and thread tests passed
+PASS test_simd
+PASS test_addressing
+PASS test_exclusives
+PASS test_extended
+Guest halted
+Completed instructions: 47
+PC: 0x10c4
+X0: 0x2d
+Guest halted
+PASS test_compiled_sample
+PASS test_tls
+PASS test_file_boot
+PASS test_save_ranges
+PASS test_memory
+12/12 targeted suites passed. Full regression not rerun. Android SDK/NDK/Gradle absent; no APK or device testing.

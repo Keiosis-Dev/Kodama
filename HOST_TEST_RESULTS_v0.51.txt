@@ -1,0 +1,9 @@
+Library index tests passed
+PASS game file extension policy
+PASS persistent library, isolated save backups, failed imports, limits, and cache validation
+PASS APK identity, launcher, version and SDK
+PASS badging negative cases
+PASS APK ARM64 ELF alignment and original bundled fixtures
+PASS APK check rejects misaligned, wrong-ABI and altered-fixture archives
+
+Android preflight: blocked (no Android SDK). Full regression suite not rerun.

@@ -1,0 +1,17 @@
+Kodama v0.48 targeted host results
+PASS test_extended.cpp
+PASS test_core.cpp
+PASS test_register.cpp
+PASS test_integer.cpp
+PASS test_bitcarry.cpp
+PASS test_flags.cpp
+PASS test_addressing.cpp
+Guest halted
+Completed instructions: 47
+PC: 0x10c4
+X0: 0x2d
+Guest halted
+PASS test_compiled_sample.cpp
+PASS test_homebrew_entry.cpp
+PASS test_save_ranges.cpp
+10 targeted native suites passed (UBSan, -Wall -Wextra -Werror). Extended arithmetic: 16,000 reference comparisons; EXTR: 4,800 reference comparisons. Fixed CCMP/CCMN and SP cases; reserved shift rejection. Full suite, Android SDK build and device tests not run. No APK.

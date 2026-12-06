@@ -1,0 +1,36 @@
+# Build products and local Android setup
+.gradle/
+**/build/
+**/.cxx/
+**/.externalNativeBuild/
+local.properties
+build-logs/
+dist/
+.idea/
+*.iml
+__pycache__/
+# Private signing materials and local credentials
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+.env
+.env.*
+# Never commit user game dumps, firmware or keys. Only our synthetic fixtures.
+*.nsp
+*.xci
+*.nsz
+*.xcz
+*.nca
+*.ncz
+*.nro
+*.nso
+!samples/kodama_*_test.nro
+!samples/kodama_package_test.nsp
+!app/src/main/assets/diagnostics/*.nro
+!app/src/main/assets/diagnostics/*.nsp
+prod.keys
+title.keys
+firmware/
+.kodama-dist.*/

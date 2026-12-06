@@ -1,0 +1,37 @@
+PASS test_addressing.cpp
+PASS test_boot.cpp
+Guest halted
+Completed instructions: 47
+PC: 0x10c4
+X0: 0x2d
+Guest halted
+PASS test_compiled_sample.cpp
+PASS test_core.cpp
+PASS test_elf.cpp
+PASS test_file_boot.cpp
+PASS test_flags.cpp
+PASS test_guest_audio_out.cpp
+PASS test_guest_mic.cpp
+PASS test_guest_network.cpp
+PASS test_guest_save.cpp
+PASS test_heap.cpp
+PASS test_homebrew_entry.cpp
+PASS test_integer.cpp
+PASS test_ipc.cpp
+PASS test_memory.cpp
+PASS test_nro.cpp
+PASS test_nso.cpp
+PASS test_query.cpp
+PASS test_register.cpp
+PASS test_reloc.cpp
+PASS test_save_ranges.cpp
+Shader IR: 500 differential programs, deterministic emission, bounds and invalid IR passed
+PASS test_shader.cpp
+PASS test_stack.cpp
+PASS test_sync.cpp
+Texture layout: sector order, bounds, padded rows, block geometry and round trips passed
+PASS test_texture.cpp
+Terminated
+
+PASS game memory preflight (separate javac/java run): 6 GiB minimum, dynamic ceiling, Android reserve, low-memory and invalid readings
+26 native suites plus 1 new Java suite passed in v0.44; full run timed out before remaining suites. Previous full results in HOST_TEST_RESULTS_v0.43.txt. Android unverified.

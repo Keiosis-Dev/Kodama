@@ -1,0 +1,20 @@
+#include "app/src/main/cpp/nro_loader.hpp"
+#include <cassert>
+int main(){
+ std::vector<uint8_t> f(0x180);
+ auto put=[&](size_t p,uint64_t v,unsigned n=4){for(unsigned i=0;i<n;i++)f[p+i]=v>>(8*i);};
+ put(0,0x14000020);put(4,0xa0);put(0x10,0x304f524e);put(0x18,0x180);
+ put(0x24,0xc0);put(0x28,0xc0);put(0x2c,0x80);put(0x30,0x140);put(0x34,0x40);put(0x38,0x20);
+ put(0x80,0x10000600); // adr x0, .+0xc0 -> 0x140
+ put(0x84,0xf9400000); // ldr x0,[x0]
+ put(0x88,0xd40000e1); // svc exit
+ put(0xa0,0x30444f4d);put(0xa4,0x20);
+ put(0xc0,7,8);put(0xc8,0x100,8);put(0xd0,8,8);put(0xd8,48,8);put(0xe0,9,8);put(0xe8,24,8);
+ put(0x100,0x140,8);put(0x108,1027,8);put(0x110,0x80,8);
+ put(0x118,0x180,8);put(0x120,1027,8);put(0x128,0x140,8);
+ Core c;std::string e;assert(!loadNro(f,c,e));assert(loadNro(f,c,e,NroRelocation::HostTest));uint64_t v;
+ assert(c.load(0x1140,v,8)&&v==0x1080);assert(c.load(0x1180,v,8)&&v==0x1140);
+ assert(c.tick()&&c.tick()&&c.tick()&&c.read(0)==0x1080&&c.tick()&&c.halted);
+ auto bad=[&](size_t pos,uint64_t value,unsigned n=8){auto copy=f;put(pos,value,n);assert(!loadNro(f,c,e,NroRelocation::HostTest)&&!e.empty()&&c.halted&&c.read(0)==0x1080);f=copy;};
+ bad(0x120,1026);bad(0x118,0x80);bad(0x118,0x140);bad(0x128,UINT64_MAX);bad(0xd8,47);bad(0xe8,16);bad(0xa4,0x80000000,4);bad(0xf0,1);bad(0x100,0x101);bad(0x100,0xfffffffffffffff8ULL);
+}

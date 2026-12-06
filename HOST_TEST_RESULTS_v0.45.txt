@@ -1,0 +1,6 @@
+Kodama v0.45 targeted host Java tests
+PASS controller classification, normalization, layouts and four-player slots
+PASS game memory preflight: 6 GiB minimum, dynamic ceiling, Android reserve, low-memory and invalid readings
+PASS fixed-roster input frame synchronization
+Compatibility policy tests passed
+Four targeted host suites passed. Full native regression not rerun in this release. Android compilation, physical controllers, and gameplay not tested. See prior results in HOST_TEST_RESULTS_v0.44.txt and HOST_TEST_RESULTS_v0.43.txt.

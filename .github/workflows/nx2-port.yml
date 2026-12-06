@@ -1,0 +1,31 @@
+name: Stage Kodama NX2 engine port
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stage-port:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test branding migration on fixtures
+        run: python3 engine-port/test_prepare_nx2.py
+      - name: Fetch pinned upstream and stage branding
+        run: set -o pipefail; python3 engine-port/prepare_nx2.py "$RUNNER_TEMP/kodama-nx2" 2>&1 | tee nx2-stage.log
+        shell: bash
+      - name: Capture reviewable source patch
+        run: |
+          git -C "$RUNNER_TEMP/kodama-nx2" add -N -- .
+          git -C "$RUNNER_TEMP/kodama-nx2" diff --binary HEAD > kodama-nx2.patch
+          test -s kodama-nx2.patch
+          git -C "$RUNNER_TEMP/kodama-nx2" rev-parse HEAD > nx2-revision.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Kodama-NX2-port-review
+          path: |
+            nx2-stage.log
+            kodama-nx2.patch
+            nx2-revision.txt
+          if-no-files-found: warn

@@ -1,0 +1,17 @@
+Kodama v0.46 targeted validation
+PASS test_bitcarry.cpp (UBSan, 32000 randomized/boundary carry cases plus bit operations)
+PASS test_controller.java (priority, identification, normalization, slots)
+PASS test_flags.cpp
+PASS test_register.cpp
+PASS test_core.cpp
+PASS test_integer.cpp
+PASS test_addressing.cpp
+Guest halted
+Completed instructions: 47
+PC: 0x10c4
+X0: 0x2d
+Guest halted
+PASS test_compiled_sample.cpp
+PASS test_homebrew_entry.cpp
+PASS test_save_ranges.cpp
+Ten targeted suites passed; full suite not rerun. Android build/device tests not performed.

@@ -1,0 +1,17 @@
+Kodama v0.55 targeted host tests (GCC C++17, UBSan, warnings as errors, rounding-math, no-fast-math)
+PASS core
+PASS threads
+PASS fp
+PASS simd
+PASS sync
+PASS addressing
+PASS exclusives
+PASS extended
+PASS tls
+PASS compiled_sample
+PASS file_boot
+PASS save_ranges
+PASS memory
+4000 scalar FP cases; vector arithmetic, raw moves, compare, flags, rounding isolation and thread tests passed
+Optimized Clang floating-point suite passed separately.
+13/13 targeted suites passed. Full regression not rerun; Android compilation and gameplay unverified.

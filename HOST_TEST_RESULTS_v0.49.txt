@@ -1,0 +1,5 @@
+Kodama v0.49 build preparation validation
+PASS bash syntax check for tools/build_android_apk.sh
+PASS synthetic APK checker regression tests
+PASS missing-SDK preflight returns exit 2, clearly identifies blocker
+Android SDK/NDK and Gradle are not installed; DNS resolution for Google SDK and Gradle download hosts failed. Actual Android compilation, APK signature verification of a real APK and device testing not performed. Native emulation source unchanged; v0.48 host results retained separately, not rerun.

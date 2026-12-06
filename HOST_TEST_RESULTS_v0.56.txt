@@ -1,0 +1,8 @@
+PASS shell syntax (build and signing scripts)
+PASS workflow YAML and job structure
+PASS synthetic APK archive checks and negative cases
+PASS APK badging checks and negative cases
+PASS Git staging dry run includes workflow and diagnostic fixtures
+PASS missing SDK preflight removes stale publishable outputs
+PASS existing scalar/vector floating-point regression (GCC, UBSan, 4000 scalar cases)
+Not run: full host regression, Android compilation, GitHub Actions, device tests, game boot.

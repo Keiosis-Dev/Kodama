@@ -1,0 +1,54 @@
+PASS test_addressing.cpp
+PASS test_boot.cpp
+Guest halted
+Completed instructions: 47
+PC: 0x10c4
+X0: 0x2d
+Guest halted
+PASS test_compiled_sample.cpp
+PASS test_core.cpp
+PASS test_elf.cpp
+PASS test_file_boot.cpp
+PASS test_flags.cpp
+PASS test_guest_audio_out.cpp
+PASS test_guest_mic.cpp
+PASS test_guest_network.cpp
+PASS test_guest_save.cpp
+PASS test_heap.cpp
+PASS test_homebrew_entry.cpp
+PASS test_integer.cpp
+PASS test_ipc.cpp
+PASS test_memory.cpp
+PASS test_nro.cpp
+PASS test_nso.cpp
+PASS test_query.cpp
+PASS test_register.cpp
+PASS test_reloc.cpp
+PASS test_save_ranges.cpp
+Shader IR: 500 differential programs, deterministic emission, bounds and invalid IR passed
+PASS test_shader.cpp
+PASS test_stack.cpp
+PASS test_sync.cpp
+Texture layout: sector order, bounds, padded rows, block geometry and round trips passed
+PASS test_texture.cpp
+PASS test_threads.cpp
+PASS test_tls.cpp
+Compatibility policy tests passed
+PASS game file extension policy
+PASS PCM queue: order, wrap, overrun, underrun, clear, bounds, concurrency
+PASS JNI PCM bridge (synthetic samples)
+PASS audio output JNI
+PASS private loopback room relay
+PASS guest IPC / JNI / loopback relay integration
+PASS fixed-roster input frame synchronization
+PASS bounded file read and executable JNI diagnostic
+PASS package inspection metadata and malformed input tests
+PASS package entry extraction and native boot (synthetic NRO, X0=45)
+PASS bundled compiled NRO and package via JNI, independent error reporting
+PASS persistent library, isolated save backups, failed imports, limits, and cache validation
+PASS native guest counter persisted across store reopen, isolation, cancellation and failed commit rollback
+PASS save checksum, previous-generation recovery, double-corruption refusal, legacy migration, interrupted backup import
+PASS APK ARM64 ELF alignment and original bundled fixtures
+PASS APK check rejects misaligned, wrong-ABI and altered-fixture archives
+
+44 host suites passed (28 native, 15 Java/JNI, 1 Python). Android compilation, actual Switch saves and gameplay unverified.

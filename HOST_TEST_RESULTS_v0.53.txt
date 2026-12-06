@@ -1,0 +1,13 @@
+Kodama v0.53 targeted host tests (C++17, -Wall -Wextra -Werror, UBSan)
+PASS test_threads
+PASS test_core
+PASS test_memory
+PASS test_exclusives
+PASS test_sync
+PASS test_tls
+PASS test_extended
+PASS test_compiled_sample
+PASS test_file_boot
+PASS test_save_ranges
+10/10 targeted suites passed. 4,000 randomized exclusive/acquire/release width/order cases plus edge cases.
+Android build not attempted: SDK/NDK/Gradle unavailable. Full suite not rerun.
