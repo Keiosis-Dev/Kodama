@@ -50,6 +50,12 @@ jobs:
             test "${#fingerprint}" -eq 64
             echo "KODAMA_EXPECTED_CERT_SHA256=$fingerprint" >> "$GITHUB_ENV"
           fi
+      - name: Prepare SDL and check Kotlin
+        run: |
+          cd "$RUNNER_TEMP/kodama-nx2/src/android"
+          bash ./gradlew --no-daemon ":app:configureCMakeDebug[arm64-v8a]"
+          test -f ../../externals/generated/sdl/java/org/libsdl/app/SDL.java
+          bash ./gradlew --no-daemon :app:compileMainlineDebugKotlin
       - name: Attempt native upstream Android build
         env:
           ASSEMBLE_TASK: ${{ inputs.assemble_task }}
