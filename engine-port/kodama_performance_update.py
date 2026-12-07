@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Kodama v0.68: native graphics and controller polling efficiency.
+"""Kodama v0.69: native shader index and controller efficiency.
 GPL-3.0-or-later. Run from repo root to install, --stage PATH in CI, --test locally.
 """
 import argparse, pathlib, re, shutil, subprocess, sys, tempfile, unittest
@@ -316,6 +316,53 @@ def patch_pad_poll(text):
     return text
 
 
+def patch_shader_index(text):
+    anchor = '    static Set<String> pending(File root) { return pending(root, null); }'
+    if text.count(anchor) != 1: raise ValueError('Shader index hook changed')
+    return text.replace(anchor, anchor + """
+
+    /** One short-lived view per watcher tick. No metadata is cached across ticks. */
+    static final class KodamaSnapshot {
+        final Set<String> requested, pending, builtKeys;
+        int built, settled;
+        KodamaSnapshot(Set<String> requested, boolean verify) {
+            this.requested = verify ? requested : null;
+            this.pending = verify ? new TreeSet<>(requested) : requested;
+            this.builtKeys = verify ? new TreeSet<>() : null;
+        }
+    }
+
+    static KodamaSnapshot kodamaSnapshot(File root, String version, boolean verify) {
+        KodamaSnapshot s = new KodamaSnapshot(requested(root), verify);
+        forRows(root, version, (k, st, v) -> {
+            boolean ok = "ok".equals(st);
+            if (ok) {
+                s.built++;
+                if (s.builtKeys != null) s.builtKeys.add(k);
+            }
+            if (version == null || ok || version.equals(v)) {
+                s.settled++;
+                s.pending.remove(k);
+            }
+        });
+        return s;
+    }
+""", 1)
+
+
+def patch_shader_watch(text):
+    def edit(old, new):
+        nonlocal text
+        if text.count(old) != 1: raise ValueError('Shader watcher hook changed: ' + old)
+        text = text.replace(old, new, 1)
+    edit('java.util.Set<String> pend = LayerPending.pending(root, version);',
+         'LayerPending.KodamaSnapshot snapshot = LayerPending.kodamaSnapshot(root, version, kept != null);\n        java.util.Set<String> pend = snapshot.pending;')
+    edit('LayerPending.requested(root), LayerPending.builtKeys(root, version)', 'snapshot.requested, snapshot.builtKeys')
+    edit('nBuilt = LayerPending.built(root, version);', 'nBuilt = snapshot.built;')
+    edit('int s = LayerPending.settled(root, version);', 'int s = snapshot.settled;')
+    return text
+
+
 def stage_engine(root):
     main=root/'src/android/app/src/main'; p=main/'java/io/github/zortos293/eden'; banana=root/'src/android/banana'
     changes={}
@@ -592,12 +639,20 @@ def stage_engine(root):
     change(native, '        ui.removeCallbacksAndMessages(null);\n        if (rumble != null) rumble.stopAll();',
         '        ui.removeCallbacksAndMessages(null);\n        if (rumble != null) rumble.close();')
     changes[native]=patch_pad_poll(changes[native])
+    # 0.69: share a single consistent shader index read per watcher tick.
+    shader_index=banana/'upstream/main/java/dev/nxnative/android/LayerPending.java'
+    shader_watch=banana/'upstream/main/java/dev/nxnative/android/LayerWatch.java'
+    changes[shader_index]=patch_shader_index(shader_index.read_text())
+    changes[shader_watch]=patch_shader_watch(shader_watch.read_text())
+    change(native, '        layerView.setText(text);',
+        '        if (!android.text.TextUtils.equals(layerView.getText(), text)) layerView.setText(text);')
+
     for path,text in changes.items(): path.write_text(text)
     notice=root/'KODAMA_PORT_NOTICE.md'
     if notice.exists():
         with notice.open('a') as f:
-            f.write('\nKodama 0.68 targets the audited upstream revision 54f8579b5fec8a6040b4eae9430fbce941b2a015. Adds launch-time driver archive checks and system fallback, RAM admission on the common engine start path, sustained-performance window hint for both engines, default-off diagnostics, and UI corrections. Adds a conservative first-launch native graphics recommendation for plain window profiles and system fallback if native driver installation fails. Automatic native driver mode preserves existing native picks and enables upstream recommendations when the main app has no custom driver or game configuration. Native diagnostics now stop their recurring overlay callbacks when disabled, paused or backgrounded; re-enable or resume restarts one callback chain. Native rumble worker now shuts down at silence or stop and restarts on demand; activity teardown closes its worker. Controller player polling now stops while no pad is connected or the game is suspended; disconnects also reset stale rumble routes. Existing fast-core pinning defaults remain unchanged. No automatic fastest-driver benchmark, native allocator cap or verified performance improvement. Upstream licenses and credits retained.\n')
-    print('Kodama 0.68: graphics policy, memory admission, event-driven diagnostics, idle rumble and controller polling staged.')
+            f.write('\nKodama 0.69 targets the audited upstream revision 54f8579b5fec8a6040b4eae9430fbce941b2a015. Adds launch-time driver archive checks and system fallback, RAM admission on the common engine start path, sustained-performance window hint for both engines, default-off diagnostics, and UI corrections. Adds a conservative first-launch native graphics recommendation for plain window profiles and system fallback if native driver installation fails. Automatic native driver mode preserves existing native picks and enables upstream recommendations when the main app has no custom driver or game configuration. Native diagnostics now stop their recurring overlay callbacks when disabled, paused or backgrounded; re-enable or resume restarts one callback chain. Native rumble worker now shuts down at silence or stop and restarts on demand; activity teardown closes its worker. Controller player polling now stops while no pad is connected or the game is suspended; disconnects also reset stale rumble routes. Shader watcher uses a single request listing and index parse per tick, and avoids redundant label updates. Existing fast-core pinning defaults remain unchanged. No automatic fastest-driver benchmark, native allocator cap or verified performance improvement. Upstream licenses and credits retained.\n')
+    print('Kodama 0.69: graphics policy, memory admission, diagnostics, controllers and shader index efficiency staged.')
 
 
 def install(repo):
@@ -691,6 +746,20 @@ public class NativeDriverTest {
 }''')
             subprocess.run(['javac','-d',str(p),str(p/'KodamaDriverPolicy.java'),str(p/'NativeDriverTest.java')],check=True)
             subprocess.run(['java','-cp',str(p),'dev.nxnative.android.NativeDriverTest'],check=True)
+    def test_shader_hooks(self):
+        index = '    static Set<String> pending(File root) { return pending(root, null); }'
+        patched = patch_shader_index(index)
+        self.assertEqual(patched.count('forRows(root, version,'), 1)
+        self.assertIn('s.pending.remove(k)', patched)
+        watch = "\n".join(['java.util.Set<String> pend = LayerPending.pending(root, version);',
+            'LayerPending.requested(root), LayerPending.builtKeys(root, version)',
+            'nBuilt = LayerPending.built(root, version);', 'int s = LayerPending.settled(root, version);'])
+        patched = patch_shader_watch(watch)
+        self.assertEqual(patched.count('LayerPending.kodamaSnapshot('), 1)
+        self.assertIn('snapshot.settled', patched)
+        self.assertIn('snapshot.builtKeys', patched)
+        with self.assertRaises(ValueError): patch_shader_watch(watch.replace('int s =', 'int other ='))
+
     def test_memory_policy(self):
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d); (p/'KodamaMemoryPolicy.java').write_text(POLICY)
