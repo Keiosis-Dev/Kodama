@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Kodama v0.67: native graphics and idle rumble worker efficiency.
+"""Kodama v0.68: native graphics and controller polling efficiency.
 GPL-3.0-or-later. Run from repo root to install, --stage PATH in CI, --test locally.
 """
 import argparse, pathlib, re, shutil, subprocess, sys, tempfile, unittest
@@ -281,6 +281,41 @@ def patch_rumble(text):
             '    private synchronized void tick(ScheduledExecutorService worker) {\n        if (closed || muted || ticker != worker) return;')
     return text
 
+def patch_pad_poll(text):
+    # Keep native player remapping checks while controllers are active, not when idle.
+    def edit(old, new):
+        nonlocal text
+        if text.count(old)!=1: raise ValueError('Native controller polling hook changed: '+old[:100])
+        text=text.replace(old,new,1)
+    edit('    private final Runnable padPlayers = new Runnable() {', """    private boolean kodamaPadPollNeeded() {
+        return started && resumedNow && !stopped && !paused && !pads.isEmpty();
+    }
+
+    private void kodamaRefreshPadPoll() {
+        ui.removeCallbacks(padPlayers);
+        if (kodamaPadPollNeeded()) ui.postDelayed(padPlayers, 1000);
+    }
+
+    private final Runnable padPlayers = new Runnable() {""")
+    edit('        @Override public void run() {\n            boolean moved = false;\n            for (int id : pads)', '        @Override public void run() {\n            if (!kodamaPadPollNeeded()) return;\n            boolean moved = false;\n            for (int id : pads)')
+    edit('            ui.postDelayed(this, 1000);','            if (kodamaPadPollNeeded()) ui.postDelayed(this, 1000);')
+    edit('        ui.postDelayed(padPlayers, 1000);\n        java.util.List<PadOrder.Pad> now', '        java.util.List<PadOrder.Pad> now')
+    edit('        order.start(now);','        order.start(now);\n        kodamaRefreshPadPoll();')
+    edit('        if (pads.remove(id)) controls.setGamepad(!pads.isEmpty());', """        if (pads.remove(id)) {
+            padPlayer.remove(id);
+            controls.setGamepad(!pads.isEmpty());
+            if (rumble != null) rumble.reroute(pads);
+            kodamaRefreshPadPoll();
+        }""")
+    edit('        if (padMotion != null) padMotion.attach(id);','        if (padMotion != null) padMotion.attach(id);\n        kodamaRefreshPadPoll();')
+    edit('        paused = true;\n        ui.removeCallbacks(kodamaFpsRun);','        paused = true;\n        ui.removeCallbacks(padPlayers);\n        ui.removeCallbacks(kodamaFpsRun);')
+    edit('        Native.lifecycle(5);\n        kodamaRefreshOverlay();','        Native.lifecycle(5);\n        kodamaRefreshPadPoll();\n        kodamaRefreshOverlay();')
+    edit('        Native.lifecycle(3);\n        kodamaRefreshOverlay();','        Native.lifecycle(3);\n        kodamaRefreshPadPoll();\n        kodamaRefreshOverlay();')
+    edit('        resumedNow = false;\n        ui.removeCallbacks(kodamaFpsRun);','        resumedNow = false;\n        ui.removeCallbacks(padPlayers);\n        ui.removeCallbacks(kodamaFpsRun);')
+    edit('    @Override protected void onStop() {\n        ui.removeCallbacks(kodamaFpsRun);','    @Override protected void onStop() {\n        ui.removeCallbacks(padPlayers);\n        ui.removeCallbacks(kodamaFpsRun);')
+    return text
+
+
 def stage_engine(root):
     main=root/'src/android/app/src/main'; p=main/'java/io/github/zortos293/eden'; banana=root/'src/android/banana'
     changes={}
@@ -556,12 +591,13 @@ def stage_engine(root):
     changes[rumble]=patch_rumble(rumble.read_text())
     change(native, '        ui.removeCallbacksAndMessages(null);\n        if (rumble != null) rumble.stopAll();',
         '        ui.removeCallbacksAndMessages(null);\n        if (rumble != null) rumble.close();')
+    changes[native]=patch_pad_poll(changes[native])
     for path,text in changes.items(): path.write_text(text)
     notice=root/'KODAMA_PORT_NOTICE.md'
     if notice.exists():
         with notice.open('a') as f:
-            f.write('\nKodama 0.67 targets the audited upstream revision 54f8579b5fec8a6040b4eae9430fbce941b2a015. Adds launch-time driver archive checks and system fallback, RAM admission on the common engine start path, sustained-performance window hint for both engines, default-off diagnostics, and UI corrections. Adds a conservative first-launch native graphics recommendation for plain window profiles and system fallback if native driver installation fails. Automatic native driver mode preserves existing native picks and enables upstream recommendations when the main app has no custom driver or game configuration. Native diagnostics now stop their recurring overlay callbacks when disabled, paused or backgrounded; re-enable or resume restarts one callback chain. Native rumble worker now shuts down at silence or stop and restarts on demand; activity teardown closes its worker. Existing fast-core pinning defaults remain unchanged. No automatic fastest-driver benchmark, native allocator cap or verified performance improvement. Upstream licenses and credits retained.\n')
-    print('Kodama 0.67: graphics policy, memory admission, event-driven diagnostics and idle rumble worker staged.')
+            f.write('\nKodama 0.68 targets the audited upstream revision 54f8579b5fec8a6040b4eae9430fbce941b2a015. Adds launch-time driver archive checks and system fallback, RAM admission on the common engine start path, sustained-performance window hint for both engines, default-off diagnostics, and UI corrections. Adds a conservative first-launch native graphics recommendation for plain window profiles and system fallback if native driver installation fails. Automatic native driver mode preserves existing native picks and enables upstream recommendations when the main app has no custom driver or game configuration. Native diagnostics now stop their recurring overlay callbacks when disabled, paused or backgrounded; re-enable or resume restarts one callback chain. Native rumble worker now shuts down at silence or stop and restarts on demand; activity teardown closes its worker. Controller player polling now stops while no pad is connected or the game is suspended; disconnects also reset stale rumble routes. Existing fast-core pinning defaults remain unchanged. No automatic fastest-driver benchmark, native allocator cap or verified performance improvement. Upstream licenses and credits retained.\n')
+    print('Kodama 0.68: graphics policy, memory admission, event-driven diagnostics, idle rumble and controller polling staged.')
 
 
 def install(repo):
