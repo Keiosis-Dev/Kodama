@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Kodama v0.66: native graphics and event-driven gameplay diagnostics.
+"""Kodama v0.67: native graphics and idle rumble worker efficiency.
 GPL-3.0-or-later. Run from repo root to install, --stage PATH in CI, --test locally.
 """
 import argparse, pathlib, re, shutil, subprocess, sys, tempfile, unittest
@@ -252,6 +252,34 @@ final class KodamaDriverPolicy {
     }
 }
 '''
+
+def patch_rumble(text):
+    def replace(old, new):
+        nonlocal text
+        if text.count(old)!=1: raise ValueError('Pinned rumble hook changed: '+old[:100])
+        text=text.replace(old,new,1)
+    replace('    private ScheduledExecutorService ticker;', '    private ScheduledExecutorService ticker;\n    private boolean closed;  // guarded by this')
+    replace('        if (muted) return;\n        Vibrator v;\n        synchronized (this) {',
+            '        Vibrator v;\n        synchronized (this) {\n            if (muted || closed) return;')
+    replace('    private void tick() {', '    private synchronized void tick() {\n        if (closed || muted || ticker == null) return;')
+    replace("        }\n    }\n\n    /** The in-game panel's Rumble switch while the game runs: off stops every vibrator at once; on takes the game's next change */",
+            "        }\n        // The next host rumble callback restarts the worker. No idle wakeups.\n        boolean active = false;\n        for (Env e : env.values()) {\n            if (e.now > 0 || e.peak > 0 || e.out > 0 || e.amp > 0) { active = true; break; }\n        }\n        if (!active) stopTicker();\n    }\n\n    // Only called with this monitor held. shutdown() cancels future periodic executions;\n    // no blocking join, and the current callback is allowed to return normally.\n    private void stopTicker() {\n        if (ticker != null) { ticker.shutdown(); ticker = null; }\n    }\n\n    /** The in-game panel's Rumble switch while the game runs: off stops every vibrator at once; on takes the game's next change */")
+    replace('    void mute(boolean m) { muted = m; if (m) stopAll(); }',
+            '    synchronized void mute(boolean m) { muted = m; if (m) stopAll(); }')
+    replace('    void stopAll() {', '    synchronized void stopAll() {\n        stopTicker();')
+    replace('        for (Vibrator v : all) if (v != null) v.cancel();\n    }\n}',
+            '        for (Vibrator v : all) if (v != null) v.cancel();\n    }\n\n    synchronized void close() { closed = true; stopAll(); env.clear(); }\n}')
+    # Remove unused motor envelopes on routing changes so an old motor cannot
+    # keep running or keep the ticker alive after its last player moves away.
+    replace('        synchronized (this) { was = byPlayer.get(player); if (was == v && byPlayer.containsKey(player)) return false; byPlayer.put(player, v); }\n        if (was != null) was.cancel();',
+            '        synchronized (this) {\n            if (closed) return false;\n            was = byPlayer.get(player);\n            if (was == v && byPlayer.containsKey(player)) return false;\n            byPlayer.put(player, v);\n            if (was != null && !byPlayer.containsValue(was)) { env.remove(was); was.cancel(); }\n        }')
+    # Old executors may have a tick waiting for the monitor when a new one is created.
+    # Bind callbacks to their own executor, and ignore any stale tick.
+    replace('                ticker.scheduleAtFixedRate(this::tick, 0, TICK_MS, TimeUnit.MILLISECONDS);',
+            '                ScheduledExecutorService worker = ticker;\n                worker.scheduleAtFixedRate(() -> tick(worker), 0, TICK_MS, TimeUnit.MILLISECONDS);')
+    replace('    private synchronized void tick() {\n        if (closed || muted || ticker == null) return;',
+            '    private synchronized void tick(ScheduledExecutorService worker) {\n        if (closed || muted || ticker != worker) return;')
+    return text
 
 def stage_engine(root):
     main=root/'src/android/app/src/main'; p=main/'java/io/github/zortos293/eden'; banana=root/'src/android/banana'
@@ -521,12 +549,19 @@ def stage_engine(root):
     overlay=banana/'upstream/main/java/dev/nxnative/android/Overlay.java'
     change(overlay, 'master.setOnCheckedChangeListener((v, on) -> { Prefs.overlay(c, on); for (CheckBox b : items) b.setEnabled(on); });',
         'master.setOnCheckedChangeListener((v, on) -> { Prefs.overlay(c, on); for (CheckBox b : items) b.setEnabled(on); if (c instanceof GameActivity) ((GameActivity)c).kodamaRefreshOverlay(); });')
+    # 0.67: stop the 40 ms rumble envelope worker once all motors are quiet.
+    # Keep the same envelope and motor amplitude mapping; serialize sends and stops
+    # so an old tick cannot restart a vibrator after mute or teardown.
+    rumble=banana/'upstream/main/java/dev/nxnative/android/Rumble.java'
+    changes[rumble]=patch_rumble(rumble.read_text())
+    change(native, '        ui.removeCallbacksAndMessages(null);\n        if (rumble != null) rumble.stopAll();',
+        '        ui.removeCallbacksAndMessages(null);\n        if (rumble != null) rumble.close();')
     for path,text in changes.items(): path.write_text(text)
     notice=root/'KODAMA_PORT_NOTICE.md'
     if notice.exists():
         with notice.open('a') as f:
-            f.write('\nKodama 0.66 targets the audited upstream revision 54f8579b5fec8a6040b4eae9430fbce941b2a015. Adds launch-time driver archive checks and system fallback, RAM admission on the common engine start path, sustained-performance window hint for both engines, default-off diagnostics, and UI corrections. Adds a conservative first-launch native graphics recommendation for plain window profiles and system fallback if native driver installation fails. Automatic native driver mode preserves existing native picks and enables upstream recommendations when the main app has no custom driver or game configuration. Native diagnostics now stop their recurring overlay callbacks when disabled, paused or backgrounded; re-enable or resume restarts one callback chain. Existing fast-core pinning defaults remain unchanged. No automatic fastest-driver benchmark, native allocator cap or verified performance improvement. Upstream licenses and credits retained.\n')
-    print('Kodama 0.66: native driver recommendations, event-driven diagnostic overlay, graphics policy and memory launch protection staged.')
+            f.write('\nKodama 0.67 targets the audited upstream revision 54f8579b5fec8a6040b4eae9430fbce941b2a015. Adds launch-time driver archive checks and system fallback, RAM admission on the common engine start path, sustained-performance window hint for both engines, default-off diagnostics, and UI corrections. Adds a conservative first-launch native graphics recommendation for plain window profiles and system fallback if native driver installation fails. Automatic native driver mode preserves existing native picks and enables upstream recommendations when the main app has no custom driver or game configuration. Native diagnostics now stop their recurring overlay callbacks when disabled, paused or backgrounded; re-enable or resume restarts one callback chain. Native rumble worker now shuts down at silence or stop and restarts on demand; activity teardown closes its worker. Existing fast-core pinning defaults remain unchanged. No automatic fastest-driver benchmark, native allocator cap or verified performance improvement. Upstream licenses and credits retained.\n')
+    print('Kodama 0.67: graphics policy, memory admission, event-driven diagnostics and idle rumble worker staged.')
 
 
 def install(repo):
