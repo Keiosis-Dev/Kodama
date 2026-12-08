@@ -1,0 +1,168 @@
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/dialogs/QuickSettings.kt b/src/android/app/src/main/java/io/github/zortos293/eden/dialogs/QuickSettings.kt
+index 063fca2..763ebb5 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/dialogs/QuickSettings.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/dialogs/QuickSettings.kt
+@@ -185,6 +185,7 @@ class QuickSettings(val emulationFragment: EmulationFragment) {
+         switchView.isEnabled = isEnabled
+ 
+         switchView.setOnCheckedChangeListener { _, checked ->
++            if (!switchView.isAttachedToWindow || !emulationFragment.canEditQuickSettings()) return@setOnCheckedChangeListener
+             callback(checked)
+             saveSettings()
+         }
+@@ -232,7 +233,7 @@ class QuickSettings(val emulationFragment: EmulationFragment) {
+         valueDisplay.text = displayValue
+ 
+         slider.addOnChangeListener { _, value, chanhed ->
+-            if (chanhed) {
++            if (chanhed && slider.isAttachedToWindow && emulationFragment.canEditQuickSettings()) {
+                 val intValue = value.toInt()
+                 when (setting) {
+                     is AbstractShortSetting -> setting.setShort(intValue.toShort())
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt b/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
+index 07a62ea..894bfc1 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
+@@ -154,6 +154,10 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
+ 
+     var shouldUseCustom = false
+     private var isQuickSettingsMenuOpen = false
++    private var quickSettingsGeneration = 0L
++
++    fun canEditQuickSettings(): Boolean = isQuickSettingsMenuOpen &&
++        shouldUseCustom == NativeConfig.isPerGameConfigLoaded()
+     private val quickSettings = QuickSettings(this)
+ 
+     private val loadAmiiboLauncher =
+@@ -1126,6 +1130,26 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
+             val isSharpnessFilterSelected = isSharpnessScalingFilterSelected()
+ 
+             container.removeAllViews()
++            val generation = ++quickSettingsGeneration
++            val targetGame = game
++            val customScope = shouldUseCustom
++            fun currentDrawer(): Boolean = canEditQuickSettings() &&
++                generation == quickSettingsGeneration && targetGame == game && customScope == shouldUseCustom
++            fun restoreTiming(autoFps: Boolean) {
++                if (!currentDrawer()) return
++                ShortSetting.RENDERER_SPEED_LIMIT.global = !customScope
++                BooleanSetting.RENDERER_USE_SPEED_LIMIT.global = !customScope
++                ShortSetting.RENDERER_SPEED_LIMIT.setShort(100.toShort())
++                BooleanSetting.RENDERER_USE_SPEED_LIMIT.setBoolean(true)
++                NativeLibrary.setStandardSpeedLimit(true)
++                if (autoFps) {
++                    IntSetting.KODAMA_FPS_CHOICE.global = !customScope
++                    IntSetting.KODAMA_FPS_CHOICE.setInt(0)
++                    NativeLibrary.setKodamaLiveFpsChoice(0)
++                }
++                if (customScope) NativeConfig.savePerGameConfig() else NativeConfig.saveGlobalConfig()
++                addQuickSettings()
++            }
+ 
+             if (shouldUseCustom) {
+                 quickSettings.addPerGameConfigStatusIndicator(container)
+@@ -1133,22 +1157,24 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
+ 
+             val normalSpeed = com.google.android.material.button.MaterialButton(requireContext())
+             normalSpeed.setText(R.string.kodama_normal_speed)
+-            normalSpeed.setOnClickListener {
+-                // The drawer opens the per-game config before rebuilding these controls.
+-                // Never write global settings if that custom config was not loaded.
+-                if (shouldUseCustom && !NativeConfig.isPerGameConfigLoaded()) {
+-                    Toast.makeText(requireContext(), R.string.kodama_normal_speed_reopen, Toast.LENGTH_SHORT).show()
+-                    return@setOnClickListener
+-                }
+-                ShortSetting.RENDERER_SPEED_LIMIT.setShort(100.toShort())
+-                BooleanSetting.RENDERER_USE_SPEED_LIMIT.setBoolean(true)
+-                NativeLibrary.setStandardSpeedLimit(true)
+-                if (shouldUseCustom) NativeConfig.savePerGameConfig() else NativeConfig.saveGlobalConfig()
+-                addQuickSettings()
+-            }
++            normalSpeed.setOnClickListener { restoreTiming(false) }
+             container.addView(normalSpeed, ViewGroup.LayoutParams(
+                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+ 
++            val recommendedTiming = com.google.android.material.button.MaterialButton(requireContext())
++            recommendedTiming.setText(R.string.kodama_recommended_timing)
++            recommendedTiming.setOnClickListener {
++                if (!currentDrawer()) return@setOnClickListener
++                MaterialAlertDialogBuilder(requireContext())
++                    .setTitle(R.string.kodama_recommended_timing)
++                    .setMessage(R.string.kodama_recommended_timing_note)
++                    .setPositiveButton(android.R.string.ok) { _, _ -> restoreTiming(true) }
++                    .setNegativeButton(android.R.string.cancel, null)
++                    .show()
++            }
++            container.addView(recommendedTiming, ViewGroup.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
++
+             // Compact FPS picker in the existing right-side drawer. Unlike the speed
+             // percentage, this is a cap only for titles explicitly marked FPS-unlocked.
+             val fpsButton = com.google.android.material.button.MaterialButton(requireContext())
+@@ -1161,7 +1187,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
+             }
+             updateFpsLabel()
+             fpsButton.setOnClickListener {
+-                if (!isQuickSettingsMenuOpen || shouldUseCustom != NativeConfig.isPerGameConfigLoaded()) {
++                if (!currentDrawer()) {
+                     Toast.makeText(requireContext(), R.string.kodama_normal_speed_reopen, Toast.LENGTH_SHORT).show()
+                     return@setOnClickListener
+                 }
+@@ -1169,7 +1195,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
+                     .setTitle(R.string.kodama_fps_title)
+                     .setSingleChoiceItems(fpsNames, selectedFpsIndex()) { dialog, index ->
+                         // The drawer may have closed while the picker was open.
+-                        if (isQuickSettingsMenuOpen && shouldUseCustom == NativeConfig.isPerGameConfigLoaded()) {
++                        if (currentDrawer() && index in fpsValues.indices) {
+                             val choice = fpsValues[index]
+                             fpsSetting.global = !shouldUseCustom
+                             fpsSetting.setInt(choice)
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/utils/GameEngine.kt b/src/android/app/src/main/java/io/github/zortos293/eden/utils/GameEngine.kt
+index f04a13b..151f3c4 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/utils/GameEngine.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/utils/GameEngine.kt
+@@ -229,18 +229,22 @@ object GameEngine {
+      */
+     private fun gameSettings(game: Game, useCustom: Boolean): Triple<String, String, Boolean> {
+         val loaded = NativeConfig.isPerGameConfigLoaded()
+-        if (useCustom && !loaded) {
+-            SettingsFile.loadCustomConfig(game)
+-        }
+-        val needsGlobal = !useCustom
+-        val configuredDriver = StringSetting.DRIVER_PATH.getString(needsGlobal)
+-        val driver = GpuDriverHelper.kodamaResolveDriverPath(configuredDriver)
+-        val window = windowOf(IntSetting.RENDERER_RESOLUTION.getInt(needsGlobal))
+-        if (useCustom && !loaded) {
+-            NativeConfig.unloadPerGameConfig()
+-            NativeConfig.reloadGlobalConfig()
++        // Merely resolving native launch settings must not create a custom INI.
++        // That would disable first-launch automatic recommendations on later launches.
++        val openCustom = useCustom && !loaded && SettingsFile.getCustomSettingsFile(game).exists()
++        try {
++            if (openCustom) SettingsFile.loadCustomConfig(game)
++            val needsGlobal = !useCustom || !NativeConfig.isPerGameConfigLoaded()
++            val configuredDriver = StringSetting.DRIVER_PATH.getString(needsGlobal)
++            val driver = GpuDriverHelper.kodamaResolveDriverPath(configuredDriver)
++            val window = windowOf(IntSetting.RENDERER_RESOLUTION.getInt(needsGlobal))
++            return Triple(driver, window, configuredDriver.isBlank())
++        } finally {
++            if (openCustom && NativeConfig.isPerGameConfigLoaded()) {
++                NativeConfig.unloadPerGameConfig()
++                NativeConfig.reloadGlobalConfig()
++            }
+         }
+-        return Triple(driver, window, configuredDriver.isBlank())
+     }
+ 
+     /**
+diff --git a/src/android/app/src/main/res/values/kodama_normal_speed.xml b/src/android/app/src/main/res/values/kodama_normal_speed.xml
+index d847364..1fad807 100644
+--- a/src/android/app/src/main/res/values/kodama_normal_speed.xml
++++ b/src/android/app/src/main/res/values/kodama_normal_speed.xml
+@@ -2,4 +2,6 @@
+ <resources>
+     <string name="kodama_normal_speed">Restore normal speed (100%)</string>
+     <string name="kodama_normal_speed_reopen">Close and reopen quick settings to load the game profile.</string>
++    <string name="kodama_recommended_timing">Use recommended timing</string>
++    <string name="kodama_recommended_timing_note">Set normal game speed (100%) and automatic frame rate for the current settings profile. Your resolution, GPU driver and other graphics settings stay unchanged. You can still select a manual FPS target.</string>
+ </resources>

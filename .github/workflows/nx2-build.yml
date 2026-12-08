@@ -133,6 +133,48 @@ jobs:
           timeout 30s "$RUNNER_TEMP/nx2-adaptive-game-test"
           python3 engine-port/tests/test_perf_stats.py "$RUNNER_TEMP/kodama-nx2"
           python3 tools/analyze_av_log.py --test
+      - name: Apply and test safe normal-speed settings
+        run: |
+          python3 engine-port/patch_normal_speed.py "$RUNNER_TEMP/kodama-nx2"
+          g++ -std=c++20 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all -I "$RUNNER_TEMP/kodama-nx2/src" engine-port/tests/nx2_normal_speed.cpp -o "$RUNNER_TEMP/nx2-normal-speed-test"
+          "$RUNNER_TEMP/nx2-normal-speed-test"
+      - name: Apply and test in-game FPS controls
+        run: |
+          python3 engine-port/patch_live_fps.py "$RUNNER_TEMP/kodama-nx2"
+          g++ -std=c++20 -pthread -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all -I "$RUNNER_TEMP/kodama-nx2/src" engine-port/tests/nx2_live_fps.cpp -o "$RUNNER_TEMP/nx2-live-fps-test"
+          "$RUNNER_TEMP/nx2-live-fps-test"
+      - name: Apply diagnostic clarity improvements
+        run: |
+          python3 engine-port/patch_diagnostic_clarity.py "$RUNNER_TEMP/kodama-nx2"
+          python3 tools/analyze_av_log.py --test
+          python3 tools/summarize_build_failure.py --test
+      - name: Apply and test audio queue and Vulkan resource efficiency
+        run: |
+          python3 engine-port/patch_queue_resource.py "$RUNNER_TEMP/kodama-nx2"
+          python3 engine-port/tests/test_queue_resource.py "$RUNNER_TEMP/kodama-nx2"
+      - name: Apply recommended timing and profile protection
+        run: |
+          python3 engine-port/patch_recommended_timing.py "$RUNNER_TEMP/kodama-nx2"
+          if command -v kotlinc >/dev/null 2>&1; then
+            python3 engine-port/tests/test_recommended_timing.py "$RUNNER_TEMP/kodama-nx2"
+          else
+            python3 engine-port/tests/test_recommended_timing.py "$RUNNER_TEMP/kodama-nx2" --structural-only
+          fi
+      - name: Apply and test audio and shader efficiency
+        run: |
+          python3 engine-port/patch_audio_shader_efficiency.py "$RUNNER_TEMP/kodama-nx2"
+          g++ -std=c++20 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all -I "$RUNNER_TEMP/kodama-nx2/src" engine-port/tests/nx2_audio_shader_efficiency.cpp -o "$RUNNER_TEMP/nx2-audio-shader-test"
+          "$RUNNER_TEMP/nx2-audio-shader-test"
+      - name: Apply and test profile and audio refinements
+        run: |
+          python3 engine-port/patch_profile_audio.py "$RUNNER_TEMP/kodama-nx2"
+          python3 engine-port/tests/test_profile_audio.py "$RUNNER_TEMP/kodama-nx2"
+          g++ -std=c++20 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all -I "$RUNNER_TEMP/kodama-nx2/src" engine-port/tests/nx2_profile_audio.cpp -o "$RUNNER_TEMP/nx2-profile-audio-test"
+          "$RUNNER_TEMP/nx2-profile-audio-test"
+      - name: Apply and test safe pre-test overlay metrics
+        run: |
+          python3 engine-port/patch_pretest_overlay.py "$RUNNER_TEMP/kodama-nx2"
+          python3 engine-port/tests/test_pretest_overlay.py "$RUNNER_TEMP/kodama-nx2"
       - name: Preserve source modifications
         run: |
           git -C "$RUNNER_TEMP/kodama-nx2" add -N -- .
@@ -164,6 +206,9 @@ jobs:
           set -o pipefail
           tools="$ANDROID_HOME/build-tools/36.0.0"
           python3 engine-port/build_nx2.py "$RUNNER_TEMP/kodama-nx2" "$GITHUB_WORKSPACE/nx2-output" --task "$ASSEMBLE_TASK" --aapt "$tools/aapt" --apksigner "$tools/apksigner" --zipalign "$tools/zipalign" 2>&1 | tee nx2-build.log
+      - name: Classify failed build logs
+        if: failure()
+        run: python3 tools/summarize_build_failure.py nx2-stage.log nx2-configure.log nx2-kotlin.log nx2-java.log nx2-build.log > nx2-error-summary.txt
       - name: Preserve build evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -176,6 +221,7 @@ jobs:
             nx2-kotlin.log
             nx2-java.log
             nx2-build.log
+            nx2-error-summary.txt
             nx2-revision.txt
             nx2-submodules.txt
             kodama-nx2.patch
@@ -183,16 +229,16 @@ jobs:
       - name: Upload experimental APK if validated
         uses: actions/upload-artifact@v4
         with:
-          name: Kodama-v109-NX2-experimental-${{ github.run_id }}-${{ github.run_attempt }}
+          name: Kodama-v117-NX2-experimental-${{ github.run_id }}-${{ github.run_attempt }}
           path: nx2-output/
           if-no-files-found: error
       - name: APK milestone summary
         if: always()
         run: |
-          echo '## Kodama v1.09 experimental APK' >> "$GITHUB_STEP_SUMMARY"
+          echo '## Kodama v1.17 experimental APK' >> "$GITHUB_STEP_SUMMARY"
           if [[ -s nx2-output/Kodama-NX2-experimental.apk && -s nx2-output/BUILD_INFO.json ]]; then
             echo 'APK generated and locally validated by CI. Device installation and gameplay remain unverified.' >> "$GITHUB_STEP_SUMMARY"
-            echo 'Download the Kodama-v109-NX2-experimental artifact from this run.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Download the Kodama-v117-NX2-experimental artifact from this run.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'No validated APK. Inspect the failed step and Kodama-NX2-build-evidence.' >> "$GITHUB_STEP_SUMMARY"
           fi

@@ -1,0 +1,24 @@
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt b/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
+@@ -1618,7 +1618,7 @@
+                     val actualFps = perfStats[FPS]
+                     val nowMs = SystemClock.elapsedRealtime()
+                     if (perfStats.size >= 5 && nowMs - lastDiagnosticMs >= 5000L &&
+-                        perfStats.all { it.isFinite() && it >= 0.0 } && perfStats[SPEED] > 0.0) {
++                        perfStats.all { it.isFinite() && it >= 0.0 }) {
+                         Log.info(String.format(java.util.Locale.ROOT,
+                             "Kodama AV: fps=%.2f speed_pct=%.2f work_ms=%.2f max_gap_ms=%.2f",
+                             actualFps, perfStats[SPEED] * 100.0,
+diff --git a/src/android/app/src/main/res/values/kodama_fps.xml b/src/android/app/src/main/res/values/kodama_fps.xml
+--- a/src/android/app/src/main/res/values/kodama_fps.xml
++++ b/src/android/app/src/main/res/values/kodama_fps.xml
+@@ -3,7 +3,7 @@
+     <string name="kodama_fps_title">Frame rate target (Switch 2)</string>
+     <string name="kodama_fps_description">Auto keeps the original game timing. Manual targets cap supported FPS-unlocked titles only; locked games retain native timing. This does not unlock FPS or guarantee performance. Change before launch or in quick settings.</string>
+     <string name="kodama_quick_fps_label">Frame rate: %1$s</string>
+-    <string name="kodama_quick_fps_note">Applies to supported FPS-unlocked titles. Native game timing is preserved otherwise.</string>
++    <string name="kodama_quick_fps_note">Auto uses original game timing. Manual 30–60 FPS applies only to supported FPS-unlocked titles; it does not change game speed.</string>
+     <string-array name="kodamaFpsChoices">
+         <item>Automatic (game timing)</item>
+         <item>30 FPS</item>

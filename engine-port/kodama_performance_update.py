@@ -154,7 +154,7 @@ public final class KodamaSetupHelp {
     }
     private static void graphics(Activity a) {
         new MaterialAlertDialogBuilder(a).setTitle("Automatic graphics")
-            .setSingleChoiceItems(new String[]{"Automatic — eligible 720p defaults and native driver recommendations","Keep existing defaults"}, KodamaPerformance.automaticGraphics(a)?0:1,
+            .setSingleChoiceItems(new String[]{"Automatic — eligible first-launch 720p and driver recommendations","Manual — keep existing graphics settings"}, KodamaPerformance.automaticGraphics(a)?0:1,
                 (d,i)->{ KodamaPerformance.setAutomaticGraphics(a,i==0); d.dismiss(); })
             .setNegativeButton(android.R.string.cancel,null).show();
     }

@@ -1,0 +1,155 @@
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/NativeLibrary.kt b/src/android/app/src/main/java/io/github/zortos293/eden/NativeLibrary.kt
+index 68e4583..48216ac 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/NativeLibrary.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/NativeLibrary.kt
+@@ -241,6 +241,8 @@ object NativeLibrary {
+      */
+     external fun setStandardSpeedLimit(enabled: Boolean)
+ 
++    external fun setKodamaLiveFpsChoice(choice: Int)
++
+     external fun isTurboMode(): Boolean
+     external fun isSlowMode(): Boolean
+ 
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt b/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
+index bafde64..4804694 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
+@@ -1149,6 +1149,43 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
+             container.addView(normalSpeed, ViewGroup.LayoutParams(
+                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+ 
++            // Compact FPS picker in the existing right-side drawer. Unlike the speed
++            // percentage, this is a cap only for titles explicitly marked FPS-unlocked.
++            val fpsButton = com.google.android.material.button.MaterialButton(requireContext())
++            val fpsNames = resources.getStringArray(R.array.kodamaFpsChoices)
++            val fpsValues = resources.getIntArray(R.array.kodamaFpsValues)
++            val fpsSetting = IntSetting.KODAMA_FPS_CHOICE
++            fun selectedFpsIndex(): Int = fpsValues.indexOf(fpsSetting.getInt(false)).coerceAtLeast(0)
++            fun updateFpsLabel() {
++                fpsButton.text = getString(R.string.kodama_quick_fps_label, fpsNames[selectedFpsIndex()])
++            }
++            updateFpsLabel()
++            fpsButton.setOnClickListener {
++                if (!isQuickSettingsMenuOpen || shouldUseCustom != NativeConfig.isPerGameConfigLoaded()) {
++                    Toast.makeText(requireContext(), R.string.kodama_normal_speed_reopen, Toast.LENGTH_SHORT).show()
++                    return@setOnClickListener
++                }
++                MaterialAlertDialogBuilder(requireContext())
++                    .setTitle(R.string.kodama_fps_title)
++                    .setSingleChoiceItems(fpsNames, selectedFpsIndex()) { dialog, index ->
++                        // The drawer may have closed while the picker was open.
++                        if (isQuickSettingsMenuOpen && shouldUseCustom == NativeConfig.isPerGameConfigLoaded()) {
++                            val choice = fpsValues[index]
++                            fpsSetting.global = !shouldUseCustom
++                            fpsSetting.setInt(choice)
++                            if (shouldUseCustom) NativeConfig.savePerGameConfig() else NativeConfig.saveGlobalConfig()
++                            NativeLibrary.setKodamaLiveFpsChoice(choice)
++                            updateFpsLabel()
++                            Toast.makeText(requireContext(), R.string.kodama_quick_fps_note, Toast.LENGTH_SHORT).show()
++                        }
++                        dialog.dismiss()
++                    }
++                    .setNegativeButton(android.R.string.cancel, null)
++                    .show()
++            }
++            container.addView(fpsButton, ViewGroup.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
++
+             lateinit var slowSpeed: MaterialSwitch
+             lateinit var turboSpeed: MaterialSwitch
+ 
+diff --git a/src/android/app/src/main/jni/native.cpp b/src/android/app/src/main/jni/native.cpp
+index 5b660b1..af3e1e4 100644
+--- a/src/android/app/src/main/jni/native.cpp
++++ b/src/android/app/src/main/jni/native.cpp
+@@ -49,6 +49,7 @@ extern "C" {
+ #include "common/scm_rev.h"
+ #include "common/scope_exit.h"
+ #include "common/settings.h"
++#include "common/kodama_live_fps.h"
+ #include "common/string_util.h"
+ #include "common/thread.h"
+ #include "frontend_common/play_time_manager.h"
+@@ -543,6 +544,7 @@ static Core::SystemResultStatus RunEmulation(const std::string& filepath,
+         EmulationSession::GetInstance().ShutdownEmulation();
+     };
+ 
++    Settings::Kodama::live_fps_choice.Set(Settings::values.kodama_fps_choice.GetValue());
+     jconst result = EmulationSession::GetInstance().InitializeEmulation(filepath, program_index,
+                                                                         frontend_initiated);
+     if (result != Core::SystemResultStatus::Success) {
+@@ -1358,6 +1360,12 @@ void Java_io_github_zortos293_eden_NativeLibrary_setStandardSpeedLimit(JNIEnv *e
+     }
+ }
+ 
++void Java_io_github_zortos293_eden_NativeLibrary_setKodamaLiveFpsChoice(JNIEnv*, jobject, jint choice) {
++    if (EmulationSession::GetInstance().IsRunning()) {
++        Settings::Kodama::live_fps_choice.Set(choice);
++    }
++}
++
+ jboolean Java_io_github_zortos293_eden_NativeLibrary_isTurboMode(JNIEnv *env, jobject jobj) {
+     return Settings::values.current_speed_mode.GetValue() == Settings::SpeedMode::Turbo;
+ }
+diff --git a/src/android/app/src/main/res/values/kodama_fps.xml b/src/android/app/src/main/res/values/kodama_fps.xml
+index 3582bdb..3b2f57f 100644
+--- a/src/android/app/src/main/res/values/kodama_fps.xml
++++ b/src/android/app/src/main/res/values/kodama_fps.xml
+@@ -1,7 +1,9 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+     <string name="kodama_fps_title">Frame rate target (Switch 2)</string>
+-    <string name="kodama_fps_description">Auto keeps the original game timing. Manual targets cap supported FPS-unlocked titles only; locked games retain native timing. This does not unlock FPS or guarantee performance. Set before launching a game.</string>
++    <string name="kodama_fps_description">Auto keeps the original game timing. Manual targets cap supported FPS-unlocked titles only; locked games retain native timing. This does not unlock FPS or guarantee performance. Change before launch or in quick settings.</string>
++    <string name="kodama_quick_fps_label">Frame rate: %1$s</string>
++    <string name="kodama_quick_fps_note">Applies to supported FPS-unlocked titles. Native game timing is preserved otherwise.</string>
+     <string-array name="kodamaFpsChoices">
+         <item>Automatic (game timing)</item>
+         <item>30 FPS</item>
+diff --git a/src/common/kodama_live_fps.h b/src/common/kodama_live_fps.h
+new file mode 100644
+index 0000000..fee1511
+--- /dev/null
++++ b/src/common/kodama_live_fps.h
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <atomic>
++namespace Settings::Kodama {
++// Session snapshot: config files can be opened or closed from the Android UI.
++// The presentation thread must never read the mutable config setting directly.
++class LiveFpsChoice {
++public:
++    void Set(int choice) noexcept {
++        value.store(choice >= 0 && choice <= 31 ? choice : 0, std::memory_order_relaxed);
++    }
++    [[nodiscard]] int Get() const noexcept { return value.load(std::memory_order_relaxed); }
++private:
++    std::atomic<int> value{0};
++};
++inline LiveFpsChoice live_fps_choice;
++} // namespace Settings::Kodama
+diff --git a/src/core/hle/service/nx2_gsv.h b/src/core/hle/service/nx2_gsv.h
+index 70e881b..a3378a1 100644
+--- a/src/core/hle/service/nx2_gsv.h
++++ b/src/core/hle/service/nx2_gsv.h
+@@ -90,6 +90,9 @@
+ #include "core/hle/service/nx2_movie_clock.h"
+ #include "core/hle/service/nx2_video_input_queue.h"
+ #include "core/hle/service/nx2_present_pacer.h"
++#ifdef __ANDROID__
++#include "common/kodama_live_fps.h"
++#endif
+ #include "core/hle/service/nx2_present_queue.h"
+ #include "core/hle/service/nx2_video_ready.h"
+ #include "core/hle/service/sm/sm.h"
+@@ -2680,7 +2683,7 @@ private:
+         const u32 forced_fps_limit = Settings::PerTitleEnv("EDEN_NX2_FPS_LIMIT");
+         const u32 fps_limit =
+ #ifdef __ANDROID__
+-            KodamaFpsLimit(Settings::values.kodama_fps_choice.GetValue(),
++            KodamaFpsLimit(Settings::Kodama::live_fps_choice.Get(),
+                            process != nullptr && process->IsFrameRateUnlocked(),
+                            forced_fps_limit, Settings::values.fps_limit.GetValue());
+ #else

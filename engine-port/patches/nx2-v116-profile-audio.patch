@@ -1,0 +1,119 @@
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/dialogs/QuickSettings.kt b/src/android/app/src/main/java/io/github/zortos293/eden/dialogs/QuickSettings.kt
+index 763ebb5..bc8dce8 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/dialogs/QuickSettings.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/dialogs/QuickSettings.kt
+@@ -95,7 +95,7 @@ class QuickSettings(val emulationFragment: EmulationFragment) {
+         val values = emulationFragment.resources.getIntArray(valuesArrayId)
+         val currentIndex = values.indexOf(setting.getInt())
+ 
+-        valueView.text = if (currentIndex >= 0) names[currentIndex] else "Null"
++        valueView.text = names.getOrNull(currentIndex) ?: setting.getInt().toString()
+         headerView.visibility = View.VISIBLE
+ 
+         var isExpanded = false
+@@ -107,7 +107,8 @@ class QuickSettings(val emulationFragment: EmulationFragment) {
+             radioButton.setPadding(16, 8, 16, 8)
+ 
+             radioButton.setOnCheckedChangeListener { _, isChecked ->
+-                if (isChecked) {
++                if (isChecked && radioButton.isAttachedToWindow &&
++                    emulationFragment.canEditQuickSettings() && index in values.indices) {
+                     setting.setInt(values[index])
+                     saveSettings()
+                     valueView.text = name
+@@ -149,6 +150,7 @@ class QuickSettings(val emulationFragment: EmulationFragment) {
+         switchView.isChecked = setting.getBoolean()
+ 
+         switchView.setOnCheckedChangeListener { _, isChecked ->
++            if (!switchView.isAttachedToWindow || !emulationFragment.canEditQuickSettings()) return@setOnCheckedChangeListener
+             setting.setBoolean(isChecked)
+             saveSettings()
+             // Lets the running game know it was docked or undocked.
+diff --git a/src/android/banana/src/main/java/dev/nxnative/android/HokkaidoBridge.java b/src/android/banana/src/main/java/dev/nxnative/android/HokkaidoBridge.java
+index 964cfec..db143d6 100644
+--- a/src/android/banana/src/main/java/dev/nxnative/android/HokkaidoBridge.java
++++ b/src/android/banana/src/main/java/dev/nxnative/android/HokkaidoBridge.java
+@@ -326,9 +326,10 @@ public final class HokkaidoBridge {
+         if (window != null && !window.isEmpty() && !window.equals(Prefs.of(c).getString(given, null))) {
+             Profile profile = Profile.of(id);
+             boolean simpleWindow = profile != null && "window".equals(profile.resolution) && ResPresets.presets(profile).isEmpty();
+-            String chosen = KodamaGraphicsPolicy.initialWindow(window, autoGraphics,
+-                !Prefs.of(c).contains(given), Prefs.ownResolution(c, id), simpleWindow);
+-            if (!autoGraphics || Prefs.of(c).contains(given) || !Prefs.ownResolution(c, id)) {
++            String chosen = KodamaGraphicsPolicy.windowToWrite(window, autoGraphics,
++                !Prefs.of(c).contains(given), Prefs.ownResolution(c, id), simpleWindow,
++                Prefs.defaultWindow(c, id));
++            if (chosen != null) {
+                 Prefs.gameWindow(c, id, chosen);
+             }
+             Prefs.of(c).edit().putString(given, window).commit();
+diff --git a/src/android/banana/src/main/java/dev/nxnative/android/KodamaGraphicsPolicy.java b/src/android/banana/src/main/java/dev/nxnative/android/KodamaGraphicsPolicy.java
+index 170021d..dbe7075 100644
+--- a/src/android/banana/src/main/java/dev/nxnative/android/KodamaGraphicsPolicy.java
++++ b/src/android/banana/src/main/java/dev/nxnative/android/KodamaGraphicsPolicy.java
+@@ -1,12 +1,19 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ package dev.nxnative.android;
+ 
+-/** Conservative first-start recommendation. Never changes an existing game or profile preset. */
++/** Conservative first-start recommendation. Null means leave the native choice/default alone. */
+ final class KodamaGraphicsPolicy {
+     private KodamaGraphicsPolicy() {}
+-    static String initialWindow(String requested, boolean automatic, boolean firstStart,
+-                                boolean ownResolution, boolean simpleWindowProfile) {
+-        return automatic && firstStart && !ownResolution && simpleWindowProfile && "1920x1080".equals(requested)
+-            ? "1280x720" : requested;
++    static String windowToWrite(String requested, boolean automatic, boolean firstStart,
++                                boolean ownResolution, boolean simpleWindowProfile,
++                                String nativeDefault) {
++        if (requested == null || requested.isEmpty()) return null;
++        if (!automatic || !firstStart) return requested;
++        if (ownResolution) return null;
++        // A non-default size from the main app is an explicit size request.
++        if (!"1920x1080".equals(requested)) return requested;
++        // Do not turn a curated preset or non-default native window into an override.
++        if (!simpleWindowProfile || !"1920x1080".equals(nativeDefault)) return null;
++        return "1280x720";
+     }
+ }
+diff --git a/src/audio_core/sink/kodama_pcm_diagnostics.h b/src/audio_core/sink/kodama_pcm_diagnostics.h
+index 4777aff..cd30228 100644
+--- a/src/audio_core/sink/kodama_pcm_diagnostics.h
++++ b/src/audio_core/sink/kodama_pcm_diagnostics.h
+@@ -16,4 +16,18 @@ inline std::size_t PadShortPcmRead(std::span<std::int16_t> destination, std::siz
+     std::fill(destination.begin() + frames * channels, destination.end(), std::int16_t{});
+     return frames;
+ }
++// Repeat the most recent complete frame, retaining the existing non-sysmix
++// underrun behavior. Double the initialized prefix rather than copying each frame.
++// The source is the separate last_frame array, never part of destination.
++inline void RepeatLastFrame(std::span<std::int16_t> destination,
++                            std::span<const std::int16_t> last_frame) {
++    if (destination.empty() || last_frame.empty()) return;
++    auto written = std::min(destination.size(), last_frame.size());
++    std::copy_n(last_frame.begin(), written, destination.begin());
++    while (written < destination.size()) {
++        const auto count = std::min(written, destination.size() - written);
++        std::copy_n(destination.begin(), count, destination.begin() + written);
++        written += count;
++    }
++}
+ } // namespace AudioCore::Sink::Kodama
+diff --git a/src/audio_core/sink/sink_stream.cpp b/src/audio_core/sink/sink_stream.cpp
+index be921c3..386a4cf 100644
+--- a/src/audio_core/sink/sink_stream.cpp
++++ b/src/audio_core/sink/sink_stream.cpp
+@@ -252,9 +252,10 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
+                     std::fill_n(output_buffer.begin() + frames_written * frame_size,
+                                 (num_frames - frames_written) * frame_size, s16{});
+                 } else {
+-                    for (size_t i = frames_written; i < num_frames; i++) {
+-                        std::memcpy(&output_buffer[i * frame_size], last_frame.data(), frame_size_bytes);
+-                    }
++                    Kodama::RepeatLastFrame(
++                        output_buffer.subspan(frames_written * frame_size,
++                                              (num_frames - frames_written) * frame_size),
++                        std::span<const s16>{last_frame}.first(frame_size));
+                 }
+                 frames_written = num_frames;
+                 continue;

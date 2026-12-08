@@ -1,0 +1,155 @@
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/dialogs/QuickSettings.kt b/src/android/app/src/main/java/io/github/zortos293/eden/dialogs/QuickSettings.kt
+index 388c6ad..063fca2 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/dialogs/QuickSettings.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/dialogs/QuickSettings.kt
+@@ -182,6 +182,7 @@ class QuickSettings(val emulationFragment: EmulationFragment) {
+         switchContainer.visibility = View.VISIBLE
+ 
+         switchView.isChecked = isChecked
++        switchView.isEnabled = isEnabled
+ 
+         switchView.setOnCheckedChangeListener { _, checked ->
+             callback(checked)
+@@ -189,7 +190,7 @@ class QuickSettings(val emulationFragment: EmulationFragment) {
+         }
+ 
+         switchContainer.setOnClickListener {
+-            switchView.toggle()
++            if (switchView.isEnabled) switchView.toggle()
+         }
+         container.addView(itemView)
+ 
+@@ -224,7 +225,8 @@ class QuickSettings(val emulationFragment: EmulationFragment) {
+             is AbstractIntSetting -> setting.getInt(needsGlobal = false)
+             else -> 0
+         }
+-        slider.value = currentValue.toFloat().coerceIn(minValue.toFloat(), maxValue.toFloat())
++        val safeValue = if (setting.key == "speed_limit" && currentValue == 0) 100 else currentValue
++        slider.value = safeValue.toFloat().coerceIn(minValue.toFloat(), maxValue.toFloat())
+ 
+         val displayValue = "${slider.value.toInt()}$units"
+         valueDisplay.text = displayValue
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt b/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
+index 8bbc6bd..bafde64 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
+@@ -1131,6 +1131,24 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
+                 quickSettings.addPerGameConfigStatusIndicator(container)
+             }
+ 
++            val normalSpeed = com.google.android.material.button.MaterialButton(requireContext())
++            normalSpeed.setText(R.string.kodama_normal_speed)
++            normalSpeed.setOnClickListener {
++                // The drawer opens the per-game config before rebuilding these controls.
++                // Never write global settings if that custom config was not loaded.
++                if (shouldUseCustom && !NativeConfig.isPerGameConfigLoaded()) {
++                    Toast.makeText(requireContext(), R.string.kodama_normal_speed_reopen, Toast.LENGTH_SHORT).show()
++                    return@setOnClickListener
++                }
++                ShortSetting.RENDERER_SPEED_LIMIT.setShort(100.toShort())
++                BooleanSetting.RENDERER_USE_SPEED_LIMIT.setBoolean(true)
++                NativeLibrary.setStandardSpeedLimit(true)
++                if (shouldUseCustom) NativeConfig.savePerGameConfig() else NativeConfig.saveGlobalConfig()
++                addQuickSettings()
++            }
++            container.addView(normalSpeed, ViewGroup.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
++
+             lateinit var slowSpeed: MaterialSwitch
+             lateinit var turboSpeed: MaterialSwitch
+ 
+@@ -1170,6 +1188,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
+                 turboSpeed.isEnabled = enabled
+                 slowSpeed.isEnabled = enabled
+ 
++                BooleanSetting.RENDERER_USE_SPEED_LIMIT.setBoolean(enabled)
+                 NativeLibrary.setStandardSpeedLimit(enabled)
+             }!!
+ 
+@@ -1177,7 +1196,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
+                 R.string.frame_limit_slider,
+                 container,
+                 ShortSetting.RENDERER_SPEED_LIMIT,
+-                minValue = 0,
++                minValue = 1,
+                 maxValue = 400,
+                 units = "%",
+             )
+@@ -1550,6 +1569,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
+             val FRAMETIME = 2
+             val SPEED = 3
+             val sb = StringBuilder()
++            var lastDiagnosticMs = 0L
+             perfStatsUpdater = {
+                 if (emulationViewModel.emulationStarted.value &&
+                     !emulationViewModel.isEmulationStopping.value
+@@ -1559,6 +1579,15 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
+ 
+                     val perfStats = NativeLibrary.getPerfStats()
+                     val actualFps = perfStats[FPS]
++                    val nowMs = SystemClock.elapsedRealtime()
++                    if (perfStats.size >= 5 && nowMs - lastDiagnosticMs >= 5000L &&
++                        perfStats.all { it.isFinite() && it >= 0.0 } && perfStats[SPEED] > 0.0) {
++                        Log.info(String.format(java.util.Locale.ROOT,
++                            "Kodama AV: fps=%.2f speed_pct=%.2f work_ms=%.2f max_gap_ms=%.2f",
++                            actualFps, perfStats[SPEED] * 100.0,
++                            perfStats[FRAMETIME] * 1000.0, perfStats[4] * 1000.0))
++                        lastDiagnosticMs = nowMs
++                    }
+ 
+                     if (BooleanSetting.SHOW_FPS.getBoolean(needsGlobal)) {
+                         sb.append(String.format("FPS: %.1f", actualFps))
+diff --git a/src/android/app/src/main/res/values/kodama_normal_speed.xml b/src/android/app/src/main/res/values/kodama_normal_speed.xml
+new file mode 100644
+index 0000000..d847364
+--- /dev/null
++++ b/src/android/app/src/main/res/values/kodama_normal_speed.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="kodama_normal_speed">Restore normal speed (100%)</string>
++    <string name="kodama_normal_speed_reopen">Close and reopen quick settings to load the game profile.</string>
++</resources>
+diff --git a/src/common/kodama_speed_policy.h b/src/common/kodama_speed_policy.h
+new file mode 100644
+index 0000000..2e022c5
+--- /dev/null
++++ b/src/common/kodama_speed_policy.h
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <cstdint>
++namespace Settings::Kodama {
++// A disabled limiter is represented by use_speed_limit, not a zero divisor.
++// Recover old invalid zero-speed configurations at normal speed.
++constexpr std::uint16_t NonzeroSpeedPercent(std::uint16_t percent) {
++    return percent == 0 ? 100 : percent;
++}
++} // namespace Settings::Kodama
+diff --git a/src/common/settings.cpp b/src/common/settings.cpp
+index 6e2083d..7e22142 100644
+--- a/src/common/settings.cpp
++++ b/src/common/settings.cpp
+@@ -27,6 +27,7 @@
+ #include "common/fs/path_util.h"
+ #include "common/logging.h"
+ #include "common/settings.h"
++#include "common/kodama_speed_policy.h"
+ #include "common/time_zone.h"
+ 
+ #if defined(__linux__ ) && defined(ARCHITECTURE_arm64)
+@@ -532,11 +533,11 @@ void SetConfiguringGlobal(bool is_global) {
+ u16 SpeedLimit() {
+     switch (SpeedMode(values.current_speed_mode)) {
+     case SpeedMode::Standard:
+-        return values.speed_limit.GetValue();
++        return Kodama::NonzeroSpeedPercent(values.speed_limit.GetValue());
+     case SpeedMode::Turbo:
+-        return values.turbo_speed_limit.GetValue();
++        return Kodama::NonzeroSpeedPercent(values.turbo_speed_limit.GetValue());
+     case SpeedMode::Slow:
+-        return values.slow_speed_limit.GetValue();
++        return Kodama::NonzeroSpeedPercent(values.slow_speed_limit.GetValue());
+     default:
+         UNIMPLEMENTED();
+     }

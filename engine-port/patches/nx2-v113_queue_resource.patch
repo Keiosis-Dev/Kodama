@@ -1,0 +1,66 @@
+diff --git a/src/common/ring_buffer.h b/src/common/ring_buffer.h
+--- a/src/common/ring_buffer.h
++++ b/src/common/ring_buffer.h
+@@ -41,6 +41,7 @@
+ 
+         const std::size_t slots_free = capacity + read_index - write_index;
+         const std::size_t push_count = (std::min)(slot_count, slots_free);
++        if (push_count == 0) return 0;
+         const std::size_t pos = write_index % capacity;
+         const std::size_t first_copy = (std::min)(capacity - pos, push_count);
+         const std::size_t second_copy = push_count - first_copy;
+@@ -67,6 +68,7 @@
+ 
+         const std::size_t slots_filled = write_index - read_index;
+         const std::size_t pop_count = (std::min)(slots_filled, max_slots);
++        if (pop_count == 0) return 0;
+         const std::size_t pos = read_index % capacity;
+         const std::size_t first_copy = (std::min)(capacity - pos, pop_count);
+         const std::size_t second_copy = pop_count - first_copy;
+@@ -85,6 +87,12 @@
+         const std::size_t count = Pop(out.data(), out.size());
+         out.resize(count);
+         return out;
++    }
++
++    /// Discard queued slots without copying or allocating a temporary buffer.
++    void DiscardAll() {
++        std::lock_guard lock(rb_mutex);
++        read_index = write_index;
+     }
+ 
+     /// @returns Number of slots used
+diff --git a/src/audio_core/sink/sink_stream.cpp b/src/audio_core/sink/sink_stream.cpp
+--- a/src/audio_core/sink/sink_stream.cpp
++++ b/src/audio_core/sink/sink_stream.cpp
+@@ -137,7 +137,7 @@
+ void SinkStream::ClearQueue() {
+     std::scoped_lock lk{release_mutex};
+ 
+-    samples_buffer.Pop();
++    samples_buffer.DiscardAll();
+     SinkBuffer tmp;
+     while (queue.TryPop(tmp));
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_resource_pool.cpp b/src/video_core/renderer_vulkan/vk_resource_pool.cpp
+--- a/src/video_core/renderer_vulkan/vk_resource_pool.cpp
++++ b/src/video_core/renderer_vulkan/vk_resource_pool.cpp
+@@ -30,10 +30,16 @@
+         }
+         return result;
+     };
+-    std::optional<size_t> found = find_free(master_semaphore->KnownGpuTick());
++    const u64 known_tick = master_semaphore->KnownGpuTick();
++    std::optional<size_t> found = find_free(known_tick);
+     if (!found) {
+         master_semaphore->Refresh();
+-        found = find_free(master_semaphore->KnownGpuTick());
++        const u64 refreshed_tick = master_semaphore->KnownGpuTick();
++        // The pool is owned by its caller; unchanged completion means the same
++        // resources are unavailable. Avoid repeating a full unsuccessful scan.
++        if (refreshed_tick > known_tick) {
++            found = find_free(refreshed_tick);
++        }
+         if (!found) {
+             // Both searches failed, the pool is full; handle it.
+             const size_t free_resource = ManageOverflow();
