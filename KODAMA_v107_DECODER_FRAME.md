@@ -1,0 +1,9 @@
+# Kodama v1.07 — decoder frame optimization
+
+Pinned Eden NX2 v1.0.0 revision `54f8579b5fec8a6040b4eae9430fbce941b2a015`.
+
+The shared FFmpeg decoder allocated a redundant AVFrame and shared wrapper for every successfully received software-decoded frame. The software path now returns the original frame directly; the hardware path still allocates a separate transfer destination. Allocation failures from av_frame_alloc are checked, and a failed transfer no longer retains the destination in a member. Explicitly preserve pts and best_effort_timestamp (including missing timestamp sentinel) on successful hardware transfers. The NX2 movie path can continue to use its existing pending timestamp fallback only when timestamps are unavailable. Existing legacy offset handling, decoder selection, game speed, FPS settings, audio scheduling, pixel format and frame pacing are unchanged. No new worker or frame dropping. This change does not address packet backpressure or the MediaCodec-only AV1 path.
+
+Host tests extract and compile the actual changed method with simulated FFmpeg functions. GCC and Clang with UBSan each passed 10,000 software frames with one wrapper allocation per successful frame, 36 hardware timestamp pairs (including out-of-order and missing values), and seven error/lifetime scenarios. These are simulated paths, not FFmpeg integration or measured device performance. Reapplication and wrong-revision rejection passed on a local test checkout of the exact exported files; v1.05 audio clock and v1.06 compose timing helper suites also passed. Full Android compilation and Zelda/Mario tests are pending. No guarantee of resolving A/V mismatch.
+
+Cumulative update: apply_update.py, stage_update.py, review, commit and push. Test on Android before further timing changes. If the build fails, capture the actual Gradle failure log.

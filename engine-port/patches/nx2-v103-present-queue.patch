@@ -1,0 +1,85 @@
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.cpp b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+index d2c152e..4d0fb54 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+@@ -267,6 +267,9 @@ Frame* PresentManager::GetRenderFrame() {
+     // Take the frame from the queue
+     Frame* frame = free_queue.front();
+     free_queue.pop_front();
++    // This frame is exclusively owned after the pop. Do not hold the queue lock
++    // while the GPU fence waits: the presenter must be able to return other frames.
++    lock.unlock();
+ 
+     // Wait for the presentation to be finished so all frame resources are free
+     frame->present_done.Wait();
+@@ -301,8 +304,16 @@ void PresentManager::Present(Frame* frame) {
+             scheduler.WaitWorker();
+         }
+         CopyToSwapchain(frame);
++        ReturnFreeFrame(frame);
++    }
++}
++
++void PresentManager::ReturnFreeFrame(Frame* frame) {
++    {
++        std::scoped_lock lock{free_mutex};
+         free_queue.push_back(frame);
+     }
++    free_cv.notify_one();
+ }
+ 
+ size_t PresentManager::MaxExtraFrames() const {
+@@ -440,7 +451,7 @@ void PresentManager::WaitPresent() {
+     // Wait for the present queue to be empty
+     {
+         std::unique_lock queue_lock{queue_mutex};
+-        frame_cv.wait(queue_lock, [this] { return present_queue.empty(); });
++        drained_cv.wait(queue_lock, [this] { return present_queue.empty(); });
+     }
+ 
+     // The above condition will be satisfied when the last frame is taken from the queue.
+@@ -461,7 +472,11 @@ void PresentManager::PresentThread(std::stop_token token) {
+             // Take the frame and notify anyone waiting
+             Frame* frame = present_queue.front();
+             present_queue.pop_front();
+-            frame_cv.notify_one();
++            // Wake drain waiters only when the queue becomes empty. The frame-ready
++            // condition is exclusively for the presentation worker.
++            if (present_queue.empty()) {
++                drained_cv.notify_all();
++            }
+ 
+             // By exchanging the lock ownership we take the swapchain lock
+             // before the queue lock goes out of scope. This way the swapchain
+@@ -483,9 +498,7 @@ void PresentManager::PresentThread(std::stop_token token) {
+             }
+ 
+             // Free the frame for reuse
+-            std::scoped_lock fl{free_mutex};
+-            free_queue.push_back(frame);
+-            free_cv.notify_one();
++            ReturnFreeFrame(frame);
+         }
+     }
+ }
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.h b/src/video_core/renderer_vulkan/vk_present_manager.h
+index a59e49d..e8bc7ca 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.h
++++ b/src/video_core/renderer_vulkan/vk_present_manager.h
+@@ -110,6 +110,8 @@ private:
+ 
+     void PresentThread(std::stop_token token);
+ 
++    void ReturnFreeFrame(Frame* frame);
++
+     void CopyToSwapchain(Frame* frame);
+ 
+     void CopyToSwapchainImpl(Frame* frame);
+@@ -154,6 +156,7 @@ private:
+     boost::container::deque<Frame*> present_queue;
+     boost::container::deque<Frame*> free_queue;
+     std::condition_variable_any frame_cv;
++    std::condition_variable drained_cv;
+     std::condition_variable free_cv;
+     std::mutex swapchain_mutex;
+     std::mutex queue_mutex;

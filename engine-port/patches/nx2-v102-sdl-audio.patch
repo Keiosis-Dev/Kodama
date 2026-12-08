@@ -1,0 +1,103 @@
+diff --git a/src/audio_core/sink/kodama_sdl_output.h b/src/audio_core/sink/kodama_sdl_output.h
+new file mode 100644
+index 0000000..cd682c1
+--- /dev/null
++++ b/src/audio_core/sink/kodama_sdl_output.h
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <limits>
++#include <span>
++#include <vector>
++
++namespace AudioCore::Sink::Kodama {
++// SDL's additional_amount counts bytes in the stream's INPUT format, after
++// accounting for PCM already queued. total_amount is not a refill request.
++constexpr std::size_t OutputFrames(int additional_amount, std::size_t channels) {
++    if (additional_amount <= 0 || channels == 0 || channels > 6) return 0;
++    const auto stride = channels * sizeof(std::int16_t);
++    const auto bytes = static_cast<std::size_t>(additional_amount);
++    const auto max_frames = static_cast<std::size_t>(std::numeric_limits<int>::max()) / stride;
++    return std::min((bytes + stride - 1) / stride, max_frames);
++}
++
++// SDL serializes callbacks for a stream. Keep scratch per stream, and preserve
++// zero initialization in case the renderer writes less than requested.
++template <typename Render, typename Submit>
++void RefillOutput(int additional_amount, std::size_t channels,
++                  std::vector<std::int16_t>& scratch, Render&& render, Submit&& submit) {
++    const auto frames = OutputFrames(additional_amount, channels);
++    if (!frames) return;
++    scratch.resize(frames * channels);
++    std::fill(scratch.begin(), scratch.end(), std::int16_t{});
++    std::span<std::int16_t> pcm{scratch};
++    render(pcm, frames);
++    submit(pcm);
++}
++} // namespace AudioCore::Sink::Kodama
+diff --git a/src/audio_core/sink/sdl3_sink.cpp b/src/audio_core/sink/sdl3_sink.cpp
+index acc48d5..c9dcbf3 100644
+--- a/src/audio_core/sink/sdl3_sink.cpp
++++ b/src/audio_core/sink/sdl3_sink.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include "audio_core/common/common.h"
+ #include "audio_core/sink/sdl3_sink.h"
++#include "audio_core/sink/kodama_sdl_output.h"
+ #include "audio_core/sink/sink_stream.h"
+ #include "common/logging.h"
+ #include "common/scope_exit.h"
+@@ -104,6 +105,10 @@ public:
+                                            : SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK)
+                                 : FindAudioDeviceByName(device_name, capture);
+ 
++        if (!capture) {
++            output_scratch.reserve(2048 * device_channels);
++        }
++
+         stream = SDL_OpenAudioDeviceStream(audio_device, &spec, &SDLSinkStream::DataCallback,
+                                            this);
+ 
+@@ -192,7 +197,7 @@ private:
+      * @param len      - Length of the stream in bytes.
+      */
+     static void DataCallback(void* userdata, SDL_AudioStream* stream, int additional_amount,
+-                             int total_amount) {
++                             int /*total_amount*/) {
+         auto* impl = static_cast<SDLSinkStream*>(userdata);
+ 
+         if (!impl) {
+@@ -220,20 +225,19 @@ private:
+                                               static_cast<std::size_t>(bytes_read) / sizeof(s16)};
+             impl->ProcessAudioIn(input_buffer, num_frames);
+         } else {
+-            if (additional_amount <= 0 && total_amount <= 0) {
+-                return;
+-            }
+-
+-            const int bytes_requested = additional_amount > 0 ? additional_amount : total_amount;
+-            std::vector<s16> output(bytes_requested / static_cast<int>(sizeof(s16)));
+-            const std::size_t num_frames =
+-                static_cast<std::size_t>(bytes_requested) / sizeof(s16) / frame_size;
+-            std::span<s16> output_buffer{output.data(), output.size()};
+-            impl->ProcessAudioOutAndRender(output_buffer, num_frames);
+-            static_cast<void>(SDL_PutAudioStreamData(stream, output.data(), bytes_requested));
++            Kodama::RefillOutput(additional_amount, frame_size, impl->output_scratch,
++                                 [impl](std::span<s16> pcm, std::size_t frames) {
++                                     impl->ProcessAudioOutAndRender(pcm, frames);
++                                 },
++                                 [stream](std::span<s16> pcm) {
++                                     static_cast<void>(SDL_PutAudioStreamData(
++                                         stream, pcm.data(), static_cast<int>(pcm.size_bytes())));
++                                 });
+         }
+     }
+ 
++    std::vector<s16> output_scratch;
++
+     /// SDL stream attached to an opened input/output device
+     SDL_AudioStream* stream{};
+ };

@@ -1,0 +1,67 @@
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt b/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
+index ab102b7..2c8e305 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
+@@ -1547,7 +1547,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
+             //val SYSTEM_FPS = 0
+             val FPS = 1
+             val FRAMETIME = 2
+-            //val SPEED = 3
++            val SPEED = 3
+             val sb = StringBuilder()
+             perfStatsUpdater = {
+                 if (emulationViewModel.emulationStarted.value &&
+@@ -1560,8 +1560,9 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
+                     val actualFps = perfStats[FPS]
+ 
+                     if (BooleanSetting.SHOW_FPS.getBoolean(needsGlobal)) {
+-                        var fpsText = String.format("FPS: %.1f", actualFps)
+-                        sb.append(fpsText)
++                        sb.append(String.format("FPS: %.1f", actualFps))
++                        sb.append(" | ")
++                        sb.append(String.format("Speed: %.0f%%", perfStats[SPEED] * 100.0))
+                     }
+ 
+                     if (BooleanSetting.SHOW_FRAMETIME.getBoolean(needsGlobal)) {
+diff --git a/src/core/perf_stats.cpp b/src/core/perf_stats.cpp
+index 3f2e8b9..3a36985 100644
+--- a/src/core/perf_stats.cpp
++++ b/src/core/perf_stats.cpp
+@@ -110,15 +110,23 @@ PerfStatsResults PerfStats::GetAndResetStats(microseconds current_system_time_us
+     // Walltime elapsed since stats were reset
+     const auto interval = duration_cast<DoubleSecs>(now - reset_point).count();
+ 
+-    const auto system_us_per_second = (current_system_time_us - reset_point_system_us) / interval;
+-    const auto current_frames = static_cast<double>(game_frames.load(std::memory_order_relaxed));
++    // A zero/negative interval cannot produce a meaningful sample. Do not consume counters.
++    if (interval <= 0.0) {
++        return {};
++    }
++    // Take the sample and reset atomically: a frame arriving during this read belongs to
++    // either this interval or the next, never neither.
++    const auto current_frames = static_cast<double>(game_frames.exchange(0, std::memory_order_relaxed));
+     const auto current_fps = current_frames / interval;
++    const auto guest_elapsed = current_system_time_us >= reset_point_system_us
++                                   ? current_system_time_us - reset_point_system_us
++                                   : microseconds::zero();
+     const PerfStatsResults results{
+         .system_fps = static_cast<double>(system_frames) / interval,
+-        .average_game_fps = (current_fps + previous_fps) / 2.0,
+-        .frametime = duration_cast<DoubleSecs>(accumulated_frametime).count() /
+-                     static_cast<double>(system_frames),
+-        .emulation_speed = system_us_per_second.count() / 1'000'000.0,
++        .average_game_fps = previous_fps > 0.0 ? (current_fps + previous_fps) / 2.0 : current_fps,
++        .frametime = system_frames != 0 ? duration_cast<DoubleSecs>(accumulated_frametime).count() /
++                                              static_cast<double>(system_frames) : 0.0,
++        .emulation_speed = duration_cast<DoubleSecs>(guest_elapsed).count() / interval,
+     };
+ 
+     // Reset counters
+@@ -126,7 +134,6 @@ PerfStatsResults PerfStats::GetAndResetStats(microseconds current_system_time_us
+     reset_point_system_us = current_system_time_us;
+     accumulated_frametime = Clock::duration::zero();
+     system_frames = 0;
+-    game_frames.store(0, std::memory_order_relaxed);
+     previous_fps = current_fps;
+ 
+     return results;

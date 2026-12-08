@@ -1,0 +1,11 @@
+# Kodama v1.02 — SDL playback refill
+
+The device feedback is that Echoes of Wisdom launches and renders but audio and video do not match; Mario was reported working. This is not a launch fix.
+
+The pinned upstream SDL3 sink incorrectly substitutes total_amount when additional_amount is zero. SDL's get callback contract specifies that additional_amount is the unmet demand in input-format bytes and may be zero when enough data is queued: https://wiki.libsdl.org/SDL3/SDL_SetAudioStreamGetCallback . Feeding total_amount in that case consumes guest PCM and adds unnecessary host buffering. This patch feeds only positive additional demand, rounded to whole PCM frames with an int-safe byte count. Playback scratch is per stream, reserved for 2,048 frames before opening the device, reused, and zeroed before rendering to preserve prior zero-initialization behavior. Larger requests may still allocate. Input/capture is unchanged. SDL serializes stream callbacks under the stream lock.
+
+Tests: GCC and Clang, C++20, -Wall -Wextra -Werror and UBSan: 58,193 assertions each. The test exercises the exact refill helper, simulated render/submit callbacks, valid channel counts, alignment, int boundaries, no-demand callbacks, sample initialization and buffer reuse. Patch apply and idempotence verified against the original exported SDL sink with a local fixture revision. CI checks the real pinned revision and compiles the host helper test before Android compilation.
+
+No change to guest clock, frame pacing, frame skip, native FPS, resolution, audio backend selection or existing guest audio buffer policy. No new worker. The patch does not establish that this bug is the cause of Echoes of Wisdom's observed sync issue. Full Android compilation, device audio output, video timing and actual game latency remain unverified. The previous Gradle error is not independently diagnosed; the v1.01 workaround is preserved.
+
+Next test: compare the same Zelda scene and Mario baseline, on the same phone and settings; try the native FPS target first. Record the FPS, emulation speed and frame time overlay and share the emulator log if audio still drifts. Avoid forcing FPS or modifying audio timing until slow emulation vs host buffering can be distinguished.

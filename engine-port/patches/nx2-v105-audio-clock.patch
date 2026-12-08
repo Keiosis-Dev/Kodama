@@ -1,0 +1,80 @@
+diff --git a/src/audio_core/sink/kodama_audio_clock.h b/src/audio_core/sink/kodama_audio_clock.h
+new file mode 100644
+index 0000000..9d6b4c0
+--- /dev/null
++++ b/src/audio_core/sink/kodama_audio_clock.h
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++#include <limits>
++
++namespace AudioCore::Sink::Kodama {
++
++// Interpolate only within the last callback's reported sample range. The guest
++// clock may be paused or reset; never turn a negative elapsed time into an
++// unsigned sample count. Split seconds and remainder to avoid overflow.
++constexpr std::uint64_t ExpectedPlayedSamples(std::uint64_t minimum,
++                                              std::uint64_t maximum,
++                                              std::int64_t now_ns,
++                                              std::int64_t last_ns,
++                                              std::uint32_t sample_rate,
++                                              std::uint64_t scheduling_allowance) noexcept {
++    constexpr std::uint64_t NsPerSecond = 1'000'000'000;
++    constexpr auto Max = std::numeric_limits<std::uint64_t>::max();
++    const auto base = (std::min)(minimum, maximum);
++    auto frames = base;
++    if (now_ns > last_ns && sample_rate != 0 && base < maximum) {
++        // Unsigned difference is exact after the signed ordering check, even
++        // across zero or at opposite ends of the signed timestamp range.
++        const auto elapsed = static_cast<std::uint64_t>(now_ns) -
++                             static_cast<std::uint64_t>(last_ns);
++        const auto whole_seconds = elapsed / NsPerSecond;
++        const auto remaining = maximum - base;
++        if (whole_seconds > remaining / sample_rate) {
++            frames = maximum;
++        } else {
++            const auto whole_frames = whole_seconds * sample_rate;
++            const auto fractional_frames = (elapsed % NsPerSecond) * sample_rate / NsPerSecond;
++            frames += whole_frames + (std::min)(fractional_frames, remaining - whole_frames);
++        }
++    }
++    // Preserve the upstream scheduler's allowance, including during pause;
++    // saturate rather than wrapping if the cumulative count ever overflows.
++    return frames + (std::min)(scheduling_allowance, Max - frames);
++}
++
++} // namespace AudioCore::Sink::Kodama
+diff --git a/src/audio_core/sink/sink_stream.cpp b/src/audio_core/sink/sink_stream.cpp
+index 119b82b..24b2115 100644
+--- a/src/audio_core/sink/sink_stream.cpp
++++ b/src/audio_core/sink/sink_stream.cpp
+@@ -14,6 +14,7 @@
+ #include "audio_core/audio_core.h"
+ #include "audio_core/common/common.h"
+ #include "audio_core/sink/input_processing.h"
++#include "audio_core/sink/kodama_audio_clock.h"
+ #include "audio_core/sink/sink_stream.h"
+ #include "common/common_types.h"
+ #include "common/fixed_point.h"
+@@ -313,12 +314,12 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
+ 
+ u64 SinkStream::GetExpectedPlayedSampleCount() {
+     std::scoped_lock lk{sample_count_lock};
+-    auto cur_time{system.CoreTiming().GetGlobalTimeNs()};
+-    auto time_delta{cur_time - last_sample_count_update_time};
+-    auto exp_played_sample_count{min_played_sample_count + (TargetSampleRate * time_delta) / std::chrono::seconds{1}};
+-
+-    // Add 25ms of latency in sample reporting to allow for some leeway in scheduler timings
+-    return std::min<u64>(exp_played_sample_count, max_played_sample_count) + TargetSampleCount * 5;
++    const auto cur_time = system.CoreTiming().GetGlobalTimeNs();
++    // Preserve the upstream 25ms scheduling allowance without overflowing
++    // or extrapolating beyond the callback's range on a clock discontinuity.
++    return Kodama::ExpectedPlayedSamples(min_played_sample_count, max_played_sample_count,
++                                         cur_time.count(), last_sample_count_update_time.count(),
++                                         TargetSampleRate, TargetSampleCount * 5);
+ }
+ 
+ void SinkStream::WaitFreeSpace(std::stop_token stop_token) {

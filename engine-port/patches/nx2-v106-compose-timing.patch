@@ -1,0 +1,163 @@
+diff --git a/src/core/core.cpp b/src/core/core.cpp
+index 851a898..379c8b9 100644
+--- a/src/core/core.cpp
++++ b/src/core/core.cpp
+@@ -377,11 +377,11 @@ struct System::Impl {
+     }
+ 
+     void SetNVDECActive(bool is_nvdec_active) {
+-        nvdec_active = is_nvdec_active;
++        nvdec_active.store(is_nvdec_active, std::memory_order_relaxed);
+     }
+ 
+     bool GetNVDECActive() {
+-        return nvdec_active;
++        return nvdec_active.load(std::memory_order_relaxed);
+     }
+ 
+     void InitializeDebugger(System& system, u16 port) {
+@@ -848,7 +848,7 @@ struct System::Impl {
+     Settings::MemoryLayout memory_layout{Settings::MemoryLayout::Memory_4Gb};
+     bool exit_locked : 1 = false;
+     bool exit_requested : 1 = false;
+-    bool nvdec_active : 1 = false;
++    std::atomic_bool nvdec_active{false};
+     /// EDEN_NX2_DEBUG_SERVER; the last member, so it stops before anything it reads goes away.
+     std::unique_ptr<Nx2Debug::Service> debug_service;
+ 
+diff --git a/src/core/hle/service/vi/conductor.cpp b/src/core/hle/service/vi/conductor.cpp
+index 5fc9027..813b604 100644
+--- a/src/core/hle/service/vi/conductor.cpp
++++ b/src/core/hle/service/vi/conductor.cpp
+@@ -77,7 +77,10 @@ void Conductor::ProcessVsync() {
+     Common::ADPF::SetTargetWorkDuration(std::chrono::nanoseconds{this->GetFramePeriodNs()});
+ 
+     for (auto& [display_id, manager] : m_vsync_managers) {
+-        m_container.ComposeOnDisplay(&m_swap_interval, &m_compose_speed_scale, display_id);
++        auto timing = m_compose_timing.Read();
++        if (m_container.ComposeOnDisplay(&timing.swap_interval, &timing.speed_scale, display_id)) {
++            m_compose_timing.Publish(timing);
++        }
+         manager.SignalVsync(m_system.Kernel());
+     }
+ }
+@@ -90,7 +93,7 @@ void Conductor::VsyncThread(std::stop_token token) {
+     while (!token.stop_requested()) {
+         m_signal.Wait();
+ 
+-        if (m_system.IsShuttingDown()) {
++        if (token.stop_requested() || m_system.IsShuttingDown()) {
+             return;
+         }
+ 
+@@ -99,6 +102,7 @@ void Conductor::VsyncThread(std::stop_token token) {
+ }
+ 
+ s64 Conductor::GetNextTicks() const {
++    const auto timing = m_compose_timing.Read();
+     const auto& settings = Settings::values;
+     auto speed_scale = 1.f;
+     if (settings.use_multi_core.GetValue()) {
+@@ -113,18 +117,19 @@ s64 Conductor::GetNextTicks() const {
+     }
+ 
+     // Adjust by speed limit determined during composition.
+-    speed_scale /= m_compose_speed_scale;
++    speed_scale /= timing.speed_scale;
+ 
+     if (m_system.GetNVDECActive() && settings.use_video_framerate.GetValue()) {
+         // Run at intended presentation rate during video playback.
+         speed_scale = 1.f;
+     }
+ 
+-    const f32 effective_fps = 60.f / static_cast<f32>(m_swap_interval);
++    const f32 effective_fps = 60.f / static_cast<f32>(timing.swap_interval);
+     return static_cast<s64>(speed_scale * (1000000000.f / effective_fps));
+ }
+ 
+ s64 Conductor::GetFramePeriodNs() const {
++    const auto timing = m_compose_timing.Read();
+     const auto& settings = Settings::values;
+     f32 speed_scale = 1.f;
+     bool unlocked = false;
+@@ -135,9 +140,9 @@ s64 Conductor::GetFramePeriodNs() const {
+             unlocked = true;
+         }
+     }
+-    speed_scale /= m_compose_speed_scale;
++    speed_scale /= timing.speed_scale;
+ 
+-    const f32 effective_fps = 60.f / static_cast<f32>(m_swap_interval);
++    const f32 effective_fps = 60.f / static_cast<f32>(timing.swap_interval);
+     s64 period = static_cast<s64>(speed_scale * (1000000000.f / effective_fps));
+     if (unlocked) {
+         period /= UNLOCKED_TARGET_DIVISOR;
+diff --git a/src/core/hle/service/vi/conductor.h b/src/core/hle/service/vi/conductor.h
+index e5d1f8d..76d5eb0 100644
+--- a/src/core/hle/service/vi/conductor.h
++++ b/src/core/hle/service/vi/conductor.h
+@@ -12,6 +12,7 @@
+ #include "common/polyfill_thread.h"
+ #include "common/thread.h"
+ 
++#include "core/hle/service/vi/kodama_compose_timing.h"
+ #include "core/hle/service/vi/vsync_manager.h"
+ 
+ namespace Core {
+@@ -51,11 +52,9 @@ private:
+     ::Common::unordered_map<u64, VsyncManager> m_vsync_managers;
+     std::shared_ptr<Core::Timing::EventType> m_event;
+     Common::Event m_signal;
++    Kodama::ComposeTimingSnapshot m_compose_timing;
++    // Join the worker before destroying the timing snapshot or signal.
+     std::jthread m_thread;
+-
+-private:
+-    s32 m_swap_interval = 1;
+-    f32 m_compose_speed_scale = 1.0f;
+ };
+ 
+ } // namespace Service::VI
+diff --git a/src/core/hle/service/vi/kodama_compose_timing.h b/src/core/hle/service/vi/kodama_compose_timing.h
+new file mode 100644
+index 0000000..a8c1506
+--- /dev/null
++++ b/src/core/hle/service/vi/kodama_compose_timing.h
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <atomic>
++#include <bit>
++#include <cstdint>
++
++namespace Service::VI::Kodama {
++
++struct ComposeTiming {
++    std::int32_t swap_interval = 1;
++    float speed_scale = 1.0f;
++};
++
++// Publish the completed interval and scale together. No other data is synchronized
++// through this value, so relaxed ordering suffices. ARM64 has native 64-bit atomics.
++class ComposeTimingSnapshot {
++public:
++    void Publish(ComposeTiming timing) noexcept {
++        state.store(Pack(timing), std::memory_order_relaxed);
++    }
++
++    [[nodiscard]] ComposeTiming Read() const noexcept {
++        const auto bits = state.load(std::memory_order_relaxed);
++        return {std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(bits >> 32)),
++                std::bit_cast<float>(static_cast<std::uint32_t>(bits))};
++    }
++
++private:
++    static constexpr std::uint64_t Pack(ComposeTiming timing) noexcept {
++        return (static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(timing.swap_interval)) << 32) |
++               std::bit_cast<std::uint32_t>(timing.speed_scale);
++    }
++    std::atomic<std::uint64_t> state{Pack({})};
++};
++
++} // namespace Service::VI::Kodama

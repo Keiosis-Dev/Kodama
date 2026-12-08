@@ -1,0 +1,539 @@
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/BooleanSetting.kt b/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/BooleanSetting.kt
+index a3481f1..45f120a 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/BooleanSetting.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/BooleanSetting.kt
+@@ -23,6 +23,7 @@ enum class BooleanSetting(override val key: String) : AbstractBooleanSetting {
+     USE_AUTO_STUB("use_auto_stub"),
+     RENDERER_USE_DISK_SHADER_CACHE("use_disk_shader_cache"),
+     RENDERER_FORCE_MAX_CLOCK("force_max_clock"),
++    KODAMA_AUTO_GPU_BOOST("kodama_auto_gpu_boost"),
+     RENDERER_ASYNCHRONOUS_GPU_EMULATION("use_asynchronous_gpu_emulation"),
+     RENDERER_ASYNCHRONOUS_SHADERS("use_asynchronous_shaders"),
+     RENDERER_REACTIVE_FLUSHING("use_reactive_flushing"),
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/view/SettingsItem.kt b/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/view/SettingsItem.kt
+index 6de87bb..c731edb 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/view/SettingsItem.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/view/SettingsItem.kt
+@@ -765,6 +765,13 @@ abstract class SettingsItem(
+                     descriptionId = R.string.use_disk_shader_cache_description
+                 )
+             )
++            put(
++                SwitchSetting(
++                    BooleanSetting.KODAMA_AUTO_GPU_BOOST,
++                    titleId = R.string.kodama_auto_gpu_boost,
++                    descriptionId = R.string.kodama_auto_gpu_boost_description
++                )
++            )
+             put(
+                 SwitchSetting(
+                     BooleanSetting.RENDERER_FORCE_MAX_CLOCK,
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/ui/SettingsFragmentPresenter.kt b/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/ui/SettingsFragmentPresenter.kt
+index 016e604..6028a5d 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/ui/SettingsFragmentPresenter.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/ui/SettingsFragmentPresenter.kt
+@@ -553,6 +553,7 @@ class SettingsFragmentPresenter(
+             add(BooleanSetting.SYNC_MEMORY_OPERATIONS.key)
+             add(BooleanSetting.RENDERER_USE_DISK_SHADER_CACHE.key)
+             add(BooleanSetting.RENDERER_FORCE_MAX_CLOCK.key)
++            add(BooleanSetting.KODAMA_AUTO_GPU_BOOST.key)
+             add(BooleanSetting.RENDERER_REACTIVE_FLUSHING.key)
+             add(BooleanSetting.ENABLE_BUFFER_HISTORY.key)
+             add(BooleanSetting.USE_OPTIMIZED_VERTEX_BUFFERS.key)
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt b/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
+index 33206d3..8bbc6bd 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/fragments/EmulationFragment.kt
+@@ -1574,6 +1574,9 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
+                                 (perfStats[FRAMETIME] * 1000.0f).toFloat()
+                             )
+                         )
++                        if (perfStats.size > 4) {
++                            sb.append(String.format(" | Max system gap: %.1fms", perfStats[4] * 1000.0))
++                        }
+                     }
+ 
+                     if (BooleanSetting.SHOW_APP_RAM_USAGE.getBoolean(needsGlobal)) {
+diff --git a/src/android/app/src/main/jni/native.cpp b/src/android/app/src/main/jni/native.cpp
+index 2bd098a..5b660b1 100644
+--- a/src/android/app/src/main/jni/native.cpp
++++ b/src/android/app/src/main/jni/native.cpp
+@@ -1006,16 +1006,17 @@ void Java_io_github_zortos293_eden_NativeLibrary_initializeSystem(JNIEnv* env, j
+ }
+ 
+ jdoubleArray Java_io_github_zortos293_eden_NativeLibrary_getPerfStats(JNIEnv* env, jclass clazz) {
+-    jdoubleArray j_stats = env->NewDoubleArray(4);
++    jdoubleArray j_stats = env->NewDoubleArray(5);
++    if (!j_stats) return nullptr;
+ 
+     if (EmulationSession::GetInstance().IsRunning()) {
+         jconst results = EmulationSession::GetInstance().PerfStats();
+ 
+         // Converting the structure into an array makes it easier to pass it to the frontend
+-        double stats[4] = {results.system_fps, results.average_game_fps, results.frametime,
+-                           results.emulation_speed};
++        double stats[5] = {results.system_fps, results.average_game_fps, results.frametime,
++                           results.emulation_speed, results.max_system_frame_gap};
+ 
+-        env->SetDoubleArrayRegion(j_stats, 0, 4, stats);
++        env->SetDoubleArrayRegion(j_stats, 0, 5, stats);
+     }
+ 
+     return j_stats;
+diff --git a/src/android/app/src/main/res/values/kodama_auto_gpu_boost.xml b/src/android/app/src/main/res/values/kodama_auto_gpu_boost.xml
+new file mode 100644
+index 0000000..ee48f78
+--- /dev/null
++++ b/src/android/app/src/main/res/values/kodama_auto_gpu_boost.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="kodama_auto_gpu_boost">Adaptive GPU boost (experimental)</string>
++    <string name="kodama_auto_gpu_boost_description">Automatically request optional Adreno boost after sustained presentation waits. Respects thermal and memory limits. Force maximum clocks takes precedence. Set before starting a game; does not change FPS or resolution.</string>
++</resources>
+diff --git a/src/audio_core/sink/kodama_pcm_diagnostics.h b/src/audio_core/sink/kodama_pcm_diagnostics.h
+new file mode 100644
+index 0000000..4777aff
+--- /dev/null
++++ b/src/audio_core/sink/kodama_pcm_diagnostics.h
+@@ -0,0 +1,19 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <span>
++
++namespace AudioCore::Sink::Kodama {
++// Report whole PCM frames actually copied. Silence any short read (including an incomplete frame)
++// instead of reporting stale output as real PCM. Guest buffer scheduling remains separate.
++inline std::size_t PadShortPcmRead(std::span<std::int16_t> destination, std::size_t copied,
++                                   std::size_t channels) {
++    if (!channels) return 0;
++    copied = std::min(copied, destination.size());
++    const auto frames = copied / channels;
++    std::fill(destination.begin() + frames * channels, destination.end(), std::int16_t{});
++    return frames;
++}
++} // namespace AudioCore::Sink::Kodama
+diff --git a/src/audio_core/sink/sink_stream.cpp b/src/audio_core/sink/sink_stream.cpp
+index 24b2115..3f63e4d 100644
+--- a/src/audio_core/sink/sink_stream.cpp
++++ b/src/audio_core/sink/sink_stream.cpp
+@@ -15,6 +15,7 @@
+ #include "audio_core/common/common.h"
+ #include "audio_core/sink/input_processing.h"
+ #include "audio_core/sink/kodama_audio_clock.h"
++#include "audio_core/sink/kodama_pcm_diagnostics.h"
+ #include "audio_core/sink/sink_stream.h"
+ #include "common/common_types.h"
+ #include "common/fixed_point.h"
+@@ -216,6 +217,7 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
+     const std::size_t frame_size_bytes = frame_size * sizeof(s16);
+     size_t frames_written{0};
+     size_t actual_frames_written{0};
++    size_t real_pcm_frames{0};
+ 
+     if (system.IsPaused() || system.IsShuttingDown() ||
+         (type == StreamType::Sysmix && !IsReady())) {
+@@ -224,8 +226,7 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
+             queued_buffers.store(0);
+             release_cv.notify_one();
+         }
+-        for (size_t i = 0; i < num_frames; i++)
+-            std::memset(&output_buffer[i * frame_size], 0, frame_size_bytes);
++        std::fill_n(output_buffer.begin(), num_frames * frame_size, s16{});
+         return;
+     }
+ 
+@@ -241,10 +242,11 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
+ 
+             if (!queue.TryPop(playing_buffer)) {
+                 lk.unlock();
+-                for (size_t i = frames_written; i < num_frames; i++) {
+-                    if (type == StreamType::Sysmix) {
+-                        std::memset(&output_buffer[i * frame_size], 0, frame_size_bytes);
+-                    } else {
++                if (type == StreamType::Sysmix) {
++                    std::fill_n(output_buffer.begin() + frames_written * frame_size,
++                                (num_frames - frames_written) * frame_size, s16{});
++                } else {
++                    for (size_t i = frames_written; i < num_frames; i++) {
+                         std::memcpy(&output_buffer[i * frame_size], last_frame.data(), frame_size_bytes);
+                     }
+                 }
+@@ -259,7 +261,9 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
+ 
+         const size_t frames_available = std::min<u64>(playing_buffer.frames - playing_buffer.frames_played, num_frames - frames_written);
+ 
+-        samples_buffer.Pop(&output_buffer[frames_written * frame_size], frames_available * frame_size);
++        auto destination = output_buffer.subspan(frames_written * frame_size, frames_available * frame_size);
++        const auto copied = samples_buffer.Pop(destination.data(), destination.size());
++        real_pcm_frames += Kodama::PadShortPcmRead(destination, copied, frame_size);
+ 
+         frames_written += frames_available;
+         actual_frames_written += frames_available;
+@@ -271,23 +275,35 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
+ 
+     std::memcpy(last_frame.data(), &output_buffer[(frames_written - 1) * frame_size], frame_size_bytes);
+ 
+-    // EDEN_NX2_AUDIO_LEVEL: log the output peak about every two seconds (is a game audible?).
+-    if (static const bool meter = std::getenv("EDEN_NX2_AUDIO_LEVEL") != nullptr;
+-        meter || type == StreamType::Sysmix) {
+-        for (size_t i = 0; i < num_frames * frame_size; ++i) {
+-            level_peak = std::max<s32>(level_peak, std::abs(static_cast<s32>(output_buffer[i])));
++    // On Android record underruns without scanning every PCM sample. Explicit
++    // upstream peak diagnostics still work; desktop retains existing peak behavior.
++    static const bool meter = std::getenv("EDEN_NX2_AUDIO_LEVEL") != nullptr;
++#ifdef __ANDROID__
++    const bool peak_meter = meter;
++    const bool report_underruns = true;
++#else
++    const bool peak_meter = meter || type == StreamType::Sysmix;
++    const bool report_underruns = meter;
++#endif
++    if (peak_meter || report_underruns) {
++        if (peak_meter) {
++            for (size_t i = 0; i < num_frames * frame_size; ++i) {
++                level_peak = std::max<s32>(level_peak, std::abs(static_cast<s32>(output_buffer[i])));
++            }
+         }
+         level_frames += num_frames;
+-        if (meter) {
+-            const u64 missing = num_frames - actual_frames_written;
+-            level_rendered_frames += actual_frames_written;
++        if (report_underruns) {
++            const u64 missing = num_frames - real_pcm_frames;
++            level_rendered_frames += real_pcm_frames;
+             ++level_callbacks;
+             level_underrun_callbacks += missing != 0;
+             level_max_missing_frames = std::max(level_max_missing_frames, missing);
+         }
+         if (level_frames >= TargetSampleRate * 2) {
+-            LOG_INFO(Audio, "Audio output peak over {} frames: {} of 32767", level_frames, level_peak);
+-            if (meter) {
++            if (peak_meter) {
++                LOG_INFO(Audio, "Audio output peak over {} frames: {} of 32767", level_frames, level_peak);
++            }
++            if (report_underruns) {
+                 LOG_INFO(Audio,
+                          "Audio sink {}: callbacks={} requested_frames={} rendered_frames={} "
+                          "missing_frames={} underrun_callbacks={} max_missing_frames={}",
+diff --git a/src/common/settings.h b/src/common/settings.h
+index 05597c9..634806c 100644
+--- a/src/common/settings.h
++++ b/src/common/settings.h
+@@ -733,6 +733,10 @@ struct Values {
+                                                    true,
+                                                    true};
+ 
++    // Experimental per-title boost; disabled until the user chooses it.
++    SwitchableSetting<bool> kodama_auto_gpu_boost{linkage, false, "kodama_auto_gpu_boost",
++                                                Category::RendererAdvanced, Specialization::Default,
++                                                true, false};
+     SwitchableSetting<bool> renderer_force_max_clock{linkage, false, "force_max_clock",
+                                                      Category::RendererAdvanced};
+ 
+diff --git a/src/core/perf_stats.cpp b/src/core/perf_stats.cpp
+index 3a36985..0266600 100644
+--- a/src/core/perf_stats.cpp
++++ b/src/core/perf_stats.cpp
+@@ -80,6 +80,7 @@ void PerfStats::EndSystemFrame() {
+     system_frames += 1;
+ 
+     previous_frame_length = frame_end - previous_frame_end;
++    max_system_frame_gap = std::max(max_system_frame_gap, previous_frame_length);
+     if (frame_time_history_enabled) {
+         frame_time_history.Push(
+             frame_end, std::chrono::duration<float, std::milli>(previous_frame_length).count());
+@@ -127,6 +128,7 @@ PerfStatsResults PerfStats::GetAndResetStats(microseconds current_system_time_us
+         .frametime = system_frames != 0 ? duration_cast<DoubleSecs>(accumulated_frametime).count() /
+                                               static_cast<double>(system_frames) : 0.0,
+         .emulation_speed = duration_cast<DoubleSecs>(guest_elapsed).count() / interval,
++        .max_system_frame_gap = duration_cast<DoubleSecs>(max_system_frame_gap).count(),
+     };
+ 
+     // Reset counters
+@@ -134,6 +136,7 @@ PerfStatsResults PerfStats::GetAndResetStats(microseconds current_system_time_us
+     reset_point_system_us = current_system_time_us;
+     accumulated_frametime = Clock::duration::zero();
+     system_frames = 0;
++    max_system_frame_gap = {};
+     previous_fps = current_fps;
+ 
+     return results;
+diff --git a/src/core/perf_stats.h b/src/core/perf_stats.h
+index 8a3cf99..d108769 100644
+--- a/src/core/perf_stats.h
++++ b/src/core/perf_stats.h
+@@ -24,6 +24,8 @@ struct PerfStatsResults {
+     double frametime;
+     /// Ratio of walltime / emulated time elapsed
+     double emulation_speed;
++    /// Longest observed system-frame gap in this reporting interval, in seconds.
++    double max_system_frame_gap{};
+ };
+ 
+ struct FrameTimeSummary {
+@@ -115,6 +117,7 @@ private:
+     Clock::duration accumulated_frametime = Clock::duration::zero();
+     /// Cumulative number of system frames (LCD VBlanks) presented since last reset
+     u32 system_frames = 0;
++    Clock::duration max_system_frame_gap{};
+     /// Cumulative number of game frames (GSP frame submissions) since last reset
+     std::atomic<u32> game_frames = 0;
+ 
+diff --git a/src/video_core/renderer_vulkan/kodama_auto_boost.h b/src/video_core/renderer_vulkan/kodama_auto_boost.h
+new file mode 100644
+index 0000000..61d604d
+--- /dev/null
++++ b/src/video_core/renderer_vulkan/kodama_auto_boost.h
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <chrono>
++#include <cstdint>
++#include <optional>
++
++namespace Vulkan::Kodama {
++// Presentation backpressure is a proxy, not proof that the GPU is the bottleneck.
++// Opt-in only. Require three consecutive two-second windows and latch until idle
++// to avoid toggling clocks every time a boost reduces the wait.
++class AutoBoostGate {
++public:
++    using Clock = std::chrono::steady_clock;
++    bool Observe(Clock::time_point now, std::uint64_t total_wait_ns) {
++        if (!last || now <= *last || now - *last > std::chrono::seconds{4} ||
++            total_wait_ns < previous_wait) {
++            high_windows = 0;
++            latched = false;
++        } else {
++            const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(now - *last).count();
++            if (elapsed < 1'000'000'000) return latched;
++            const auto wait = total_wait_ns - previous_wait;
++            if (!latched) {
++                high_windows = wait >= static_cast<std::uint64_t>(elapsed) / 4 ? high_windows + 1 : 0;
++                latched = high_windows >= 3;
++            }
++        }
++        last = now;
++        previous_wait = total_wait_ns;
++        return latched;
++    }
++    void Idle() { last.reset(); high_windows = 0; latched = false; }
++private:
++    std::optional<Clock::time_point> last;
++    std::uint64_t previous_wait{};
++    unsigned high_windows{};
++    bool latched{};
++};
++} // namespace Vulkan::Kodama
+diff --git a/src/video_core/renderer_vulkan/kodama_thermal_boost.h b/src/video_core/renderer_vulkan/kodama_thermal_boost.h
+index a62354b..9b95b2d 100644
+--- a/src/video_core/renderer_vulkan/kodama_thermal_boost.h
++++ b/src/video_core/renderer_vulkan/kodama_thermal_boost.h
+@@ -48,12 +48,15 @@ private:
+ 
+ // Reuse the existing optional boost thread. No thermal polling while idle,
+ // no GPU clock request on every queue submission, no guest pacing changes.
+-template <typename ReadStatus, typename SetBoost, typename ReadMemory>
++struct AlwaysDemand { bool operator()(bool) const { return true; } };
++template <typename ReadStatus, typename SetBoost, typename ReadMemory,
++          typename ReadDemand = AlwaysDemand>
+ void RunTurboWorker(std::stop_token stop, std::mutex& mutex,
+                     std::condition_variable_any& cv, const Clock::time_point& last_submit,
+                     ReadStatus read_status, SetBoost set_boost, ReadMemory read_memory,
+                     Clock::duration idle_grace = std::chrono::seconds{1},
+-                    Clock::duration sample_interval = std::chrono::seconds{2}) {
++                    Clock::duration sample_interval = std::chrono::seconds{2},
++                    ReadDemand read_demand = {}) {
+     ThermalBoostGate gate;
+     MemoryBoostGate memory_gate;
+     bool boosted = false;
+@@ -75,6 +78,7 @@ void RunTurboWorker(std::stop_token stop, std::mutex& mutex,
+             change(false);
+             gate.Idle();
+             memory_gate.Idle();
++            read_demand(true);
+             next_sample = Clock::time_point::min();
+             cv.wait(lock, stop, active);
+             continue;
+@@ -83,11 +87,12 @@ void RunTurboWorker(std::stop_token stop, std::mutex& mutex,
+             lock.unlock();
+             const int status = read_status();
+             const auto memory = read_memory();
++            const bool demand = read_demand(false);
+             lock.lock();
+             const auto now = Clock::now();
+             const bool thermal_allowed = gate.Observe(status, now);
+             const bool memory_allowed = memory_gate.Observe(memory, now);
+-            const bool allowed = thermal_allowed && memory_allowed;
++            const bool allowed = thermal_allowed && memory_allowed && demand;
+             next_sample = now + sample_interval;
+             if (stop.stop_requested()) break;
+             if (!active()) continue;
+diff --git a/src/video_core/renderer_vulkan/renderer_vulkan.cpp b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+index fa01dcd..e99adbf 100644
+--- a/src/video_core/renderer_vulkan/renderer_vulkan.cpp
++++ b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+@@ -31,6 +31,7 @@
+ #include "video_core/post_processing/fx_chain.h"
+ #endif
+ #include "video_core/renderer_vulkan/renderer_vulkan.h"
++#include "video_core/renderer_vulkan/kodama_auto_boost.h"
+ #include "video_core/renderer_vulkan/vk_blit_screen.h"
+ #include "video_core/renderer_vulkan/vk_rasterizer.h"
+ #include "video_core/renderer_vulkan/vk_scheduler.h"
+@@ -225,8 +226,25 @@ try
+ #endif
+ {
+ 
+-    if (Settings::values.renderer_force_max_clock.GetValue() && device.ShouldBoostClocks()) {
+-        turbo_mode.emplace(instance, dld);
++    const bool manual_boost = Settings::values.renderer_force_max_clock.GetValue();
++    bool auto_boost = false;
++#if defined(__ANDROID__) && defined(ARCHITECTURE_arm64)
++    auto_boost = !manual_boost && Settings::values.kodama_auto_gpu_boost.GetValue() &&
++                 device.GetVendorID() == 0x5143 && !Settings::values.frame_gen.GetValue();
++#endif
++    if ((manual_boost || auto_boost) && device.ShouldBoostClocks()) {
++#ifdef __ANDROID__
++        if (auto_boost) {
++            present_manager.EnableAutoBoostMeasurement();
++            turbo_mode.emplace(instance, dld, [this, gate = Kodama::AutoBoostGate{}](bool idle) mutable {
++                if (idle) { gate.Idle(); return false; }
++                return gate.Observe(Kodama::AutoBoostGate::Clock::now(), present_manager.AutoBoostWaitNs());
++            });
++        } else
++#endif
++        {
++            turbo_mode.emplace(instance, dld);
++        }
+         scheduler.RegisterOnSubmit([this] { turbo_mode->QueueSubmitted(); });
+     }
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.cpp b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+index 4d0fb54..3a2a8b0 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+@@ -273,8 +273,15 @@ Frame* PresentManager::GetRenderFrame() {
+ 
+     // Wait for the presentation to be finished so all frame resources are free
+     frame->present_done.Wait();
+-    blocked_time.fetch_add((std::chrono::steady_clock::now() - waiting).count(),
+-                           std::memory_order_relaxed);
++    const auto waited = std::chrono::steady_clock::now() - waiting;
++    blocked_time.fetch_add(waited.count(), std::memory_order_relaxed);
++#ifdef __ANDROID__
++    if (measure_auto_boost.load(std::memory_order_relaxed)) {
++        auto_boost_wait_ns.fetch_add(static_cast<std::uint64_t>(
++            std::chrono::duration_cast<std::chrono::nanoseconds>(waited).count()),
++            std::memory_order_relaxed);
++    }
++#endif
+     frame->present_done.Reset();
+     frame->color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+     frame->present_spacing = {};
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.h b/src/video_core/renderer_vulkan/vk_present_manager.h
+index e8bc7ca..9fba2da 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.h
++++ b/src/video_core/renderer_vulkan/vk_present_manager.h
+@@ -8,6 +8,7 @@
+ #include <atomic>
+ #include <chrono>
+ #include <condition_variable>
++#include <cstdint>
+ #include <mutex>
+ #include <boost/container/deque.hpp>
+ 
+@@ -79,6 +80,11 @@ public:
+             blocked_time.exchange(0, std::memory_order_relaxed)};
+     }
+ 
++#ifdef __ANDROID__
++    void EnableAutoBoostMeasurement() { measure_auto_boost.store(true, std::memory_order_relaxed); }
++    std::uint64_t AutoBoostWaitNs() const { return auto_boost_wait_ns.load(std::memory_order_relaxed); }
++#endif
++
+     /// Pushes a frame for presentation
+     void Present(Frame* frame);
+ 
+@@ -182,6 +188,10 @@ private:
+     /// See TakeBlockedTime. Atomic: a composite can also run from a syncpoint action on
+     /// another thread (GPU::RequestComposite).
+     std::atomic<std::chrono::steady_clock::rep> blocked_time{};
++#ifdef __ANDROID__
++    std::atomic<bool> measure_auto_boost{};
++    std::atomic<std::uint64_t> auto_boost_wait_ns{};
++#endif
+ 
+     /// A present the present wait thread waits for.
+     struct PresentRecord {
+diff --git a/src/video_core/renderer_vulkan/vk_turbo_mode.cpp b/src/video_core/renderer_vulkan/vk_turbo_mode.cpp
+index 7ddca3d..62ee4d5 100644
+--- a/src/video_core/renderer_vulkan/vk_turbo_mode.cpp
++++ b/src/video_core/renderer_vulkan/vk_turbo_mode.cpp
+@@ -11,6 +11,7 @@
+ #include "video_core/renderer_vulkan/kodama_thermal_boost.h"
+ #endif
+ 
++#include <utility>
+ #include "common/literals.h"
+ #include "video_core/host_shaders/vulkan_turbo_mode_comp_spv.h"
+ #include "video_core/renderer_vulkan/renderer_vulkan.h"
+@@ -55,9 +56,13 @@ private:
+ } // namespace
+ #endif
+ 
+-TurboMode::TurboMode(const vk::Instance& instance, const vk::InstanceDispatch& dld)
++TurboMode::TurboMode(const vk::Instance& instance, const vk::InstanceDispatch& dld,
++                     std::function<bool(bool)> auto_demand)
+ #ifndef __ANDROID__
+-    : m_device{CreateDevice(instance, dld, VK_NULL_HANDLE)}, m_allocator{m_device}
++    : m_device{CreateDevice(instance, dld, VK_NULL_HANDLE)}, m_allocator{m_device},
++      m_auto_demand{std::move(auto_demand)}
++#else
++    : m_auto_demand{std::move(auto_demand)}
+ #endif
+ {
+ #ifndef __ANDROID__
+@@ -96,6 +101,9 @@ void TurboMode::Run(std::stop_token stop_token) {
+                               [] {
+                                   std::ifstream meminfo{"/proc/meminfo"};
+                                   return Kodama::ParseHostMemory(meminfo);
++                              }, std::chrono::seconds{1}, std::chrono::seconds{2},
++                              [this](bool idle) {
++                                  return !m_auto_demand || m_auto_demand(idle);
+                               });
+     }
+ #endif
+diff --git a/src/video_core/renderer_vulkan/vk_turbo_mode.h b/src/video_core/renderer_vulkan/vk_turbo_mode.h
+index 946fa56..87da9d5 100644
+--- a/src/video_core/renderer_vulkan/vk_turbo_mode.h
++++ b/src/video_core/renderer_vulkan/vk_turbo_mode.h
+@@ -6,6 +6,7 @@
+ #pragma once
+ 
+ #include <chrono>
++#include <functional>
+ #include <mutex>
+ 
+ #include "common/polyfill_thread.h"
+@@ -17,7 +18,8 @@ namespace Vulkan {
+ 
+ class TurboMode {
+ public:
+-    explicit TurboMode(const vk::Instance& instance, const vk::InstanceDispatch& dld);
++    explicit TurboMode(const vk::Instance& instance, const vk::InstanceDispatch& dld,
++                       std::function<bool(bool)> auto_demand = {});
+     ~TurboMode();
+ 
+     void QueueSubmitted();
+@@ -33,6 +35,7 @@ private:
+     std::condition_variable_any m_submission_cv;
+     std::chrono::time_point<std::chrono::steady_clock> m_submission_time{};
+ 
++    std::function<bool(bool)> m_auto_demand;
+     std::jthread m_thread;
+ };
+ 

@@ -1,0 +1,23 @@
+--- a/src/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
++++ b/src/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
+@@ -248,7 +248,9 @@
+             pooled += u64{cache[level].entries.size()} << level;
+         }
+         if (pooled + size > MaxPooledBytes) {
+-            scheduler.Finish();
++            // Do not submit the open tick: a draw may still be assembling bindings.
++            // As in ReleaseMemory(), wait only for already submitted GPU work.
++            scheduler.Wait(scheduler.CurrentTick() - 1);
+             if (const std::optional<StagingBufferRef> ref =
+                     TryGetReservedBuffer(size, usage, deferred)) {
+                 return *ref;
+@@ -257,7 +259,8 @@
+                 auto& entries = cache[level].entries;
+                 const size_t old_size = entries.size();
+                 std::erase_if(entries, [this](const StagingBuffer& entry) {
+-                    return scheduler.IsFree(entry.tick);
++                    // Arena stamps must be translated before testing scheduler completion.
++                    return IsFree(entry.tick);
+                 });
+                 if (VideoCommon::Nx2Profile::Enabled() && entries.size() < old_size) {
+                     g_staging_bytes.fetch_sub(u64{old_size - entries.size()} << level);

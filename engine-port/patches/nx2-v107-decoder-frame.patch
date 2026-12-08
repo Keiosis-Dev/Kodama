@@ -1,0 +1,76 @@
+diff --git a/src/video_core/host1x/ffmpeg.cpp b/src/video_core/host1x/ffmpeg.cpp
+index 8c5fccf..3a7c9dd 100644
+--- a/src/video_core/host1x/ffmpeg.cpp
++++ b/src/video_core/host1x/ffmpeg.cpp
+@@ -346,23 +346,32 @@ std::shared_ptr<Frame> DecoderContext::ReceiveFrame() {
+         return ret;
+     };
+ 
+-    std::shared_ptr<Frame> intermediate_frame = std::make_shared<Frame>();
+-    if (ReceiveImpl(intermediate_frame->GetFrame()) < 0) {
++    auto intermediate_frame = std::make_shared<Frame>();
++    if (!intermediate_frame->GetFrame() || ReceiveImpl(intermediate_frame->GetFrame()) < 0) {
+         return {};
+     }
+ 
+-    m_final_frame = std::make_shared<Frame>();
+-    if (m_codec_context->hw_device_ctx) {
+-        m_final_frame->SetFormat(PreferredGpuFormat);
+-        if (const int ret = av_hwframe_transfer_data(m_final_frame->GetFrame(), intermediate_frame->GetFrame(), 0); ret < 0) {
+-            LOG_ERROR(HW_GPU, "av_hwframe_transfer_data error: {}", AVError(ret));
+-            return {};
+-        }
+-    } else {
+-        m_final_frame = std::move(intermediate_frame);
++    // Software frames are already usable: avoid allocating a second AVFrame and wrapper.
++    if (!m_codec_context->hw_device_ctx) {
++        return intermediate_frame;
+     }
+ 
+-    return std::move(m_final_frame);
++    auto final_frame = std::make_shared<Frame>();
++    if (!final_frame->GetFrame()) {
++        return {};
++    }
++    final_frame->SetFormat(PreferredGpuFormat);
++    if (const int ret = av_hwframe_transfer_data(final_frame->GetFrame(),
++                                                  intermediate_frame->GetFrame(), 0); ret < 0) {
++        LOG_ERROR(HW_GPU, "av_hwframe_transfer_data error: {}", AVError(ret));
++        return {};
++    }
++    // The transfer copies pixels, not necessarily timing properties. Retain the decoder's
++    // presentation timestamp (including AV_NOPTS_VALUE), so reordered frames keep their identity.
++    final_frame->GetFrame()->pts = intermediate_frame->GetFrame()->pts;
++    final_frame->GetFrame()->best_effort_timestamp =
++        intermediate_frame->GetFrame()->best_effort_timestamp;
++    return final_frame;
+ }
+ 
+ void DecodeApi::Reset() {
+diff --git a/src/video_core/host1x/ffmpeg.h b/src/video_core/host1x/ffmpeg.h
+index 1beb0fc..a55ed9d 100644
+--- a/src/video_core/host1x/ffmpeg.h
++++ b/src/video_core/host1x/ffmpeg.h
+@@ -193,7 +193,6 @@ public:
+ private:
+     const Decoder& m_decoder;
+     AVCodecContext* m_codec_context{};
+-    std::shared_ptr<Frame> m_final_frame{};
+     bool m_decode_order{};
+ };
+ 
+diff --git a/src/video_core/host1x/nx2_video_decoder.cpp b/src/video_core/host1x/nx2_video_decoder.cpp
+index 1556e61..e3e47bc 100644
+--- a/src/video_core/host1x/nx2_video_decoder.cpp
++++ b/src/video_core/host1x/nx2_video_decoder.cpp
+@@ -382,8 +382,8 @@ struct Nx2VideoDecoder::Impl {
+     std::unique_ptr<MediaCodecDecoder> media_codec;
+ #endif
+     H264PacketConverter h264_packets;
+-    /// Timestamps of submitted frames not yet output. Frames copied back from a host GPU decoder
+-    /// lose theirs and take the earliest one instead.
++    /// Timestamps of submitted frames not yet output. Frames with no decoder timestamp
++    /// take the earliest pending timestamp instead.
+     std::multiset<u64> pending_pts;
+     std::vector<u8> packet; ///< FFmpeg reads up to AV_INPUT_BUFFER_PADDING_SIZE past the data
+ 
