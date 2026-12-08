@@ -98,7 +98,7 @@ def main():
     out.mkdir(parents=True)
     target=out/'Kodama-NX2-experimental.apk'; shutil.copy2(apk,target)
     with target.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
-    (out/'BUILD_INFO.json').write_text(json.dumps({'kodama_version':'0.98','kodama_repository_commit':os.environ.get('GITHUB_SHA'),'upstream_revision':revision,'task':args.task,'sha256':digest,'native_libraries':libs,'gameplay_verified':False,'16k_alignment_checked':True,'signing_mode':os.environ.get('KODAMA_SIGNING_MODE','unspecified')},indent=2)+'\n')
+    (out/'BUILD_INFO.json').write_text(json.dumps({'kodama_version':'0.99','kodama_repository_commit':os.environ.get('GITHUB_SHA'),'upstream_revision':revision,'task':args.task,'sha256':digest,'native_libraries':libs,'gameplay_verified':False,'16k_alignment_checked':True,'signing_mode':os.environ.get('KODAMA_SIGNING_MODE','unspecified')},indent=2)+'\n')
     (out/'SIGNING.txt').write_text(signature)
     (out/'BADGING.txt').write_text(badging)
     print('APK package, signature and ARM64 structure verified; gameplay NOT verified')

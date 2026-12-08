@@ -65,6 +65,8 @@ jobs:
         run: |
           python3 engine-port/kodama_performance_update.py --test
           python3 engine-port/kodama_performance_update.py --stage "$RUNNER_TEMP/kodama-nx2"
+      - name: Apply Kodama lifecycle branding fixes
+        run: python3 engine-port/patch_kodama_resume.py "$RUNNER_TEMP/kodama-nx2"
       - name: Apply and test native Kodama renderer policies
         run: |
           python3 engine-port/tests/test_precision_patch.py "$RUNNER_TEMP/kodama-nx2"
@@ -139,16 +141,16 @@ jobs:
       - name: Upload experimental APK if validated
         uses: actions/upload-artifact@v4
         with:
-          name: Kodama-v098-NX2-experimental-${{ github.run_id }}-${{ github.run_attempt }}
+          name: Kodama-v099-NX2-experimental-${{ github.run_id }}-${{ github.run_attempt }}
           path: nx2-output/
           if-no-files-found: error
       - name: APK milestone summary
         if: always()
         run: |
-          echo '## Kodama v0.98 experimental APK' >> "$GITHUB_STEP_SUMMARY"
+          echo '## Kodama v0.99 experimental APK' >> "$GITHUB_STEP_SUMMARY"
           if [[ -s nx2-output/Kodama-NX2-experimental.apk && -s nx2-output/BUILD_INFO.json ]]; then
             echo 'APK generated and locally validated by CI. Device installation and gameplay remain unverified.' >> "$GITHUB_STEP_SUMMARY"
-            echo 'Download the Kodama-v098-NX2-experimental artifact from this run.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Download the Kodama-v099-NX2-experimental artifact from this run.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'No validated APK. Inspect the failed step and Kodama-NX2-build-evidence.' >> "$GITHUB_STEP_SUMMARY"
           fi

@@ -16,7 +16,7 @@ package org.kodama.ui;
 /** A launch admission estimate, not an allocation or native memory cap. */
 public final class KodamaMemoryPolicy {
     public static final long GIB = 1L << 30;
-    public static final long MIN_GAME = 6 * GIB;
+    public static final long PREFERRED_GAME = 6 * GIB;
     public static final long MIN_RESERVE = 2 * GIB;
     public static final long MAX_GAME = 8 * GIB;
     private KodamaMemoryPolicy() {}
@@ -25,7 +25,17 @@ public final class KodamaMemoryPolicy {
         long reserve = Math.max(MIN_RESERVE, threshold);
         long fraction = available - available / 4 - (available % 4 == 0 ? 0 : 1);
         long budget = Math.min(MAX_GAME, Math.min(fraction, Math.max(0, available - reserve)));
-        return budget >= MIN_GAME ? budget : 0;
+        return budget;
+    }
+    /** Do not confuse an advisory budget with actual emulator allocation. */
+    public static boolean valid(long total, long available, long threshold) {
+        return total > 0 && available >= 0 && available <= total && threshold >= 0 && threshold <= total;
+    }
+    public static boolean allowLaunch(long total, long available, long threshold, boolean low) {
+        if (low) return false;
+        // Unknown readings are not proof that the device cannot run a title.
+        if (!valid(total, available, threshold)) return true;
+        return available > threshold;
     }
 }
 '''
@@ -84,9 +94,12 @@ public final class KodamaPerformance {
     public static boolean allowLaunch(Context c) {
         ActivityManager.MemoryInfo m = snapshot(c);
         long b = budget(m);
-        if (b >= KodamaMemoryPolicy.MIN_GAME) return true;
-        String available = m == null ? "unknown" : String.format(Locale.US,"%.1f GiB",m.availMem/(double)KodamaMemoryPolicy.GIB);
-        Toast.makeText(c,"Not enough available RAM for Kodama's 6 GiB game budget. Available: " + available + ". Close other apps and retry.",Toast.LENGTH_LONG).show();
+        if (m == null || KodamaMemoryPolicy.allowLaunch(m.totalMem,m.availMem,m.threshold,m.lowMemory)) {
+            if (b < KodamaMemoryPolicy.PREFERRED_GAME) Log.i("KodamaRAM", "Launching below preferred 6 GiB estimate: " + b + " bytes");
+            return true;
+        }
+        String available = String.format(Locale.US,"%.1f GiB",m.availMem/(double)KodamaMemoryPolicy.GIB);
+        Toast.makeText(c,"Android reports low memory (" + available + " available). Close other apps and retry.",Toast.LENGTH_LONG).show();
         return false;
     }
     // Activity-window hint only; Android retains thermal control. No boost service.
@@ -100,11 +113,11 @@ public final class KodamaPerformance {
         long b = budget(m);
         String ram = m == null ? "Unavailable" : String.format(Locale.US,"%.1f GiB available of %.1f GiB",m.availMem/(double)KodamaMemoryPolicy.GIB,m.totalMem/(double)KodamaMemoryPolicy.GIB);
         return (isS26Ultra()?"Galaxy S26 Ultra profile":"General Android profile") + "\n" + ram +
-            "\nEstimated game budget: " + (b == 0 ? "below minimum" : String.format(Locale.US,"%.1f GiB",b/(double)KodamaMemoryPolicy.GIB)) +
-            "\nMinimum: 6 GiB; Android reserve: at least 2 GiB." +
+            "\nEstimated game budget: " + String.format(Locale.US,"%.1f GiB",b/(double)KodamaMemoryPolicy.GIB) +
+            "\nPreferred: 6 GiB. Smaller estimates do not block launches. Actual Android low-memory conditions may block a launch." +
             "\nSustained performance: " + (supported(c)?(sustained(c)?"On":"Off"):"Not supported by Android on this device") +
             "\nAutomatic native graphics / driver recommendations: " + (automaticGraphics(c)?"On":"Off") +
-            "\nThis is a launch estimate, not a native memory limit. No continuous RAM monitoring. Automatic mode preserves native driver choices and allows existing game recommendations when no custom driver is selected; invalid configured packages fall back to system.";
+            "\nThis is an advisory launch estimate, not reserved RAM or a native memory limit. No continuous RAM monitoring. Automatic mode preserves native driver choices and allows existing game recommendations when no custom driver is selected; invalid configured packages fall back to system.";
     }
 }
 '''
@@ -772,7 +785,7 @@ public class NativeDriverTest {
     def test_memory_policy(self):
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d); (p/'KodamaMemoryPolicy.java').write_text(POLICY)
-            (p/'Test.java').write_text('''import org.kodama.ui.KodamaMemoryPolicy; public class Test { public static void main(String[] x) { long g=1L<<30; for(int a=0;a<=16;a++){long b=KodamaMemoryPolicy.budget(16*g,a*g,g,false); if(a<8 ? b!=0 : b<6*g || b>8*g || b>a*g-2*g) throw new AssertionError(a+":"+b);} if(KodamaMemoryPolicy.budget(16*g,10*g,5*g,false)!=0 || KodamaMemoryPolicy.budget(16*g,12*g,g,true)!=0 || KodamaMemoryPolicy.budget(16*g,17*g,g,false)!=0)throw new AssertionError(); if(KodamaMemoryPolicy.budget(16*g,10*g,g,false)!=15*g/2)throw new AssertionError(); }}''')
+            (p/'Test.java').write_text('''import org.kodama.ui.KodamaMemoryPolicy; public class Test { public static void main(String[] x) { long g=1L<<30; for(int a=0;a<=16;a++){long b=KodamaMemoryPolicy.budget(16*g,a*g,g,false); long expect=Math.min(8*g,Math.min(3*a*g/4,Math.max(0,a*g-2*g))); if(b!=expect) throw new AssertionError(a+":"+b); if(KodamaMemoryPolicy.allowLaunch(16*g,a*g,g,false)!=(a>1)) throw new AssertionError("admission "+a);} if(KodamaMemoryPolicy.budget(16*g,10*g,5*g,false)!=5*g || KodamaMemoryPolicy.budget(16*g,12*g,g,true)!=0 || KodamaMemoryPolicy.budget(16*g,17*g,g,false)!=0)throw new AssertionError(); if(KodamaMemoryPolicy.budget(16*g,10*g,g,false)!=15*g/2)throw new AssertionError(); if(KodamaMemoryPolicy.allowLaunch(16*g,12*g,g,true) || !KodamaMemoryPolicy.allowLaunch(0,0,0,false) || KodamaMemoryPolicy.allowLaunch(0,0,0,true) || !KodamaMemoryPolicy.allowLaunch(16*g,5*g,g,false)) throw new AssertionError("pressure policy"); }}''')
             subprocess.run(['javac','-d',str(p),str(p/'KodamaMemoryPolicy.java'),str(p/'Test.java')],check=True); subprocess.run(['java','-cp',str(p),'Test'],check=True)
 
 if __name__=='__main__':
