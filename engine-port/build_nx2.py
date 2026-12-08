@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build staged upstream source with its own Gradle wrapper, fail closed on ambiguity."""
 import argparse, hashlib, json, os, pathlib, re, shutil, subprocess, sys, zipfile, struct
-from prepare_nx2 import APP_ID, COMMIT_PREFIX
+from prepare_nx2 import APP_ID, COMMIT
 
 
 def find_project(root):
@@ -48,8 +48,8 @@ def validate_zip(apk):
         if z.read('AndroidManifest.xml')[:4] != b'\x03\x00\x08\x00' or z.read('classes.dex')[:4] != b'dex\n':
             raise ValueError('Missing binary manifest or DEX')
         libs = [n for n in names if n.startswith('lib/arm64-v8a/') and n.endswith('.so')]
-        if not libs or any('libtwinswitch.so' in n for n in names):
-            raise ValueError('Missing ARM64 libraries or old diagnostic core present')
+        if 'lib/arm64-v8a/libeden-android.so' not in libs or any('libtwinswitch.so' in n for n in names):
+            raise ValueError('Missing ARM64 Eden engine or old diagnostic core present')
         for n in libs: validate_elf(z,n)
         return libs
 
@@ -66,14 +66,19 @@ def run(*args, cwd=None):
     return subprocess.check_output(args,cwd=cwd,text=True)
 
 
+def validate_revision(revision, notice):
+    if revision != COMMIT or not notice.is_file():
+        raise ValueError('Not a staged exact pinned upstream checkout')
+
+
 def main():
     p=argparse.ArgumentParser(); p.add_argument('checkout',type=pathlib.Path); p.add_argument('output',type=pathlib.Path)
-    p.add_argument('--task',default='assembleDebug'); p.add_argument('--aapt',required=True); p.add_argument('--apksigner',required=True); p.add_argument('--zipalign',required=True)
+    p.add_argument('--task',default='assembleMainlineDebug'); p.add_argument('--aapt',required=True); p.add_argument('--apksigner',required=True); p.add_argument('--zipalign',required=True)
     args=p.parse_args(); root=args.checkout.resolve(); out=args.output.resolve()
     if out.exists() or root==out or root in out.parents: raise ValueError('Output must be a fresh directory outside upstream source')
-    if not re.fullmatch(r'assemble[A-Za-z0-9]+',args.task): raise ValueError('Specify a single assemble task')
+    if args.task != 'assembleMainlineDebug': raise ValueError('Use assembleMainlineDebug for this test build')
     revision=run('git','rev-parse','HEAD',cwd=root).strip()
-    if not revision.startswith(COMMIT_PREFIX) or not (root/'KODAMA_PORT_NOTICE.md').is_file(): raise ValueError('Not a staged pinned upstream checkout')
+    validate_revision(revision, root/'KODAMA_PORT_NOTICE.md')
     project,app=find_project(root)
     output_dir=app/'build/outputs/apk'
     if output_dir.exists(): raise ValueError('Existing APK output; use a fresh staged checkout')
@@ -85,13 +90,15 @@ def main():
     run(args.zipalign,'-c','-P','16','-v','4',str(apk))
     signature=run(args.apksigner,'verify','--verbose','--print-certs',str(apk))
     expected=os.environ.get('KODAMA_EXPECTED_CERT_SHA256','').lower()
+    if not re.fullmatch(r'[0-9a-f]{64}', expected):
+        raise ValueError('Missing expected test signing certificate digest')
     if expected:
         actual=re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]+)',signature,re.M)
         if [x.lower() for x in actual] != [expected]: raise ValueError('APK signing certificate differs from configured persistent test key')
     out.mkdir(parents=True)
     target=out/'Kodama-NX2-experimental.apk'; shutil.copy2(apk,target)
     with target.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
-    (out/'BUILD_INFO.json').write_text(json.dumps({'upstream_revision':revision,'task':args.task,'sha256':digest,'native_libraries':libs,'gameplay_verified':False,'16k_alignment_checked':True,'signing_mode':os.environ.get('KODAMA_SIGNING_MODE','unspecified')},indent=2)+'\n')
+    (out/'BUILD_INFO.json').write_text(json.dumps({'kodama_version':'0.98','kodama_repository_commit':os.environ.get('GITHUB_SHA'),'upstream_revision':revision,'task':args.task,'sha256':digest,'native_libraries':libs,'gameplay_verified':False,'16k_alignment_checked':True,'signing_mode':os.environ.get('KODAMA_SIGNING_MODE','unspecified')},indent=2)+'\n')
     (out/'SIGNING.txt').write_text(signature)
     (out/'BADGING.txt').write_text(badging)
     print('APK package, signature and ARM64 structure verified; gameplay NOT verified')

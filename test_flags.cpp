@@ -16,6 +16,6 @@ int main(){
  assert(c.step(0x79000420));assert(c.step(0x79400422)&&c.read(2)==0xdef0);
  assert(c.step(0xb9000420));assert(c.step(0xb9400422)&&c.read(2)==0x9abcdef0);
  c.write(1,65535);c.write(2,99);assert(!c.step(0xb9400022)&&c.read(2)==99);
- // Signed byte load now supported; SIMD still rejected.
- assert(c.store(65535,0x80,1));assert(c.step(0x39800022)&&c.read(2)==0xffffffffffffff80ULL);assert(!c.step(0x3d400022));
+ // Signed byte load and SIMD byte load are both supported.
+ assert(c.store(65535,0x80,1));assert(c.step(0x39800022)&&c.read(2)==0xffffffffffffff80ULL);assert(c.step(0x3d400022)&&c.simd[2][0]==0x80);for(unsigned i=1;i<16;i++)assert(c.simd[2][i]==0);
 }

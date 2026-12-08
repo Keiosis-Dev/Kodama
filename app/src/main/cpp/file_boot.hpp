@@ -19,7 +19,7 @@ inline BootResult runFileBoot(const std::vector<uint8_t>& f,unsigned budget=file
  if(initialSave&&!c.save.initialize(*initialSave))return {BootResult::Rejected,0,0,0,"Save exceeds 1 MiB diagnostic limit"};
  unsigned steps=0;
  for(;steps<std::min(budget,fileBootBudget)&&!c.halted;steps++){
-  if(!c.tick())return {BootResult::Fault,steps,c.pc,c.read(0),c.stalled?"Guest scheduler stalled":"Unsupported instruction, service or invalid memory access"};
+  if(!c.tick())return {BootResult::Fault,steps,c.pc,c.read(0),describeStop(c.lastStop)};
  }
  if(c.halted&&updatedSave&&c.save.dirty)*updatedSave=std::move(c.save.committed);
  return {c.halted?BootResult::Exited:BootResult::Limit,steps,c.pc,c.read(0),c.halted?"Guest halted":"Instruction budget reached"};

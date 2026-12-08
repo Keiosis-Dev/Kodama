@@ -65,16 +65,23 @@ struct Core {
  explicit Core(uint64_t size=defaultMemory):memory(checkedSize(size),0),sp(size){threads[0].state=ThreadState::Runnable;threads[0].id=1;threads[0].stackTop=size;threads[0].priority=44;}
  bool mapRegion(uint64_t addr,uint64_t len,unsigned perms){
   if(!len||!perms||(perms&~7u)||addr>memory.size()||len>memory.size()-addr)return false;
-  for(const auto& r:regions)if(addr<r.end&&r.begin<addr+len)return false;
-  regions.push_back({addr,addr+len,perms});
-  std::sort(regions.begin(),regions.end(),[](const Region& a,const Region& b){return a.begin<b.begin;});
+  // Only adjacent regions can overlap a new range in the sorted map.
+  auto it=std::lower_bound(regions.begin(),regions.end(),addr,
+   [](const Region& r,uint64_t a){return r.begin<a;});
+  if(it!=regions.end()&&it->begin<addr+len)return false;
+  if(it!=regions.begin()&&(it-1)->end>addr)return false;
+  regions.insert(it,{addr,addr+len,perms});
   mapped=true;return true;
  }
  bool canAccess(uint64_t addr,uint64_t len,unsigned perm) const {
   if(!len||addr>memory.size()||len>memory.size()-addr)return false;
   if(!mapped)return true;
   uint64_t end=addr+len;
-  for(const auto& r:regions){if(r.end<=addr)continue;if(r.begin>addr||(r.perms&perm)!=perm)return false;addr=std::min(end,r.end);if(addr==end)return true;}
+  // Region insertion and heap updates maintain sorted, nonoverlapping ranges.
+  // Skip all earlier regions, then validate every region touched by the access.
+  auto it=std::upper_bound(regions.begin(),regions.end(),addr,
+   [](uint64_t a,const Region& r){return a<r.end;});
+  for(;it!=regions.end();++it){const auto& r=*it;if(r.begin>addr||(r.perms&perm)!=perm)return false;addr=std::min(end,r.end);if(addr==end)return true;}
   return false;
  }
  bool mapStack(){return mapRegion(memory.size()-stackSize,stackSize,Read|Write);}
@@ -138,7 +145,23 @@ struct Core {
  uint64_t sp=65536;
  bool store(uint64_t a,uint64_t v,unsigned size){if(size>8||!canAccess(a,size,Write))return false;if(exclusiveSize&&a<exclusiveAddress+exclusiveSize&&exclusiveAddress<a+size)clearExclusive();for(unsigned i=0;i<size;i++)memory[a+i]=uint8_t(v>>(8*i));return true;}
  bool load(uint64_t a,uint64_t &v,unsigned size) const {if(size>8||!canAccess(a,size,Read))return false;v=0;for(unsigned i=0;i<size;i++)v|=uint64_t(memory[a+i])<<(8*i);return true;}
- bool tick(){if(halted||stalled)return false;uint64_t w=0;if((pc&3)||!canAccess(pc,4,Execute))return false;for(unsigned i=0;i<4;i++)w|=uint64_t(memory[pc+i])<<(8*i);auto old=pc;pc+=4;if(!step(uint32_t(w))){pc=old;return false;}return true;}
+ // Diagnostic stop information, not architectural exception delivery.
+ enum class StopReason { None, Halted, Stalled, MisalignedFetch, FetchDenied, Breakpoint, ServiceRejected, InstructionRejected };
+ struct StopInfo {StopReason reason=StopReason::None;uint64_t address=0;uint32_t instruction=0;bool hasInstruction=false;};
+ StopInfo lastStop{};
+ bool tick(){
+  lastStop={};
+  auto stop=[&](StopReason reason,uint32_t instruction=0,bool fetched=false){lastStop={reason,pc,instruction,fetched};return false;};
+  if(halted)return stop(StopReason::Halted);
+  if(stalled)return stop(StopReason::Stalled);
+  if(pc&3)return stop(StopReason::MisalignedFetch);
+  if(!canAccess(pc,4,Execute))return stop(StopReason::FetchDenied);
+  uint32_t w=0;for(unsigned i=0;i<4;i++)w|=uint32_t(memory[pc+i])<<(8*i);
+  if((w&0xffe0001fu)==0xd4200000u)return stop(StopReason::Breakpoint,w,true);
+  const auto old=pc;pc+=4;
+  if(!step(w)){pc=old;return stop((w&0xffe0001fu)==0xd4000001u?StopReason::ServiceRejected:StopReason::InstructionRejected,w,true);}
+  return true;
+ }
  uint64_t read(unsigned r) const { return r==31?0:x[r]; }
  void write(unsigned r,uint64_t v){if(r!=31)x[r]=v;}
  bool condition(unsigned c) const {
@@ -177,12 +200,46 @@ struct Core {
   if(t->state==ThreadState::Exited||t->state==ThreadState::Created){clearThreadLocal(size_t(t-threads.data()));*t=Thread{};}
   return 0;
  }
- // Wait references are stable thread IDs, not reusable slots or guest memory.
+ // Manual-reset events in the cooperative diagnostic scheduler. Handles share
+ // the monotonically allocated thread range; event wait IDs are type-tagged.
+ struct Event {uint32_t writable=0,readable=0;uint64_t id=0;bool signaled=false;};
+ std::array<Event,16> events{};
+ Event* findEvent(uint32_t h){
+  if(!h)return nullptr;
+  for(auto& e:events)if(e.writable==h||e.readable==h)return &e;
+  return nullptr;
+ }
+ uint32_t createEvent(uint32_t& w,uint32_t& r){
+  if(nextThreadHandle>0x7ffffffdu)return 0xd001;
+  for(auto& e:events)if(!e.id){
+   w=nextThreadHandle++;r=nextThreadHandle++;
+   e={w,r,(1ULL<<63)|r,false};return 0;
+  }
+  return 0xd001;
+ }
+ uint32_t closeEvent(uint32_t h){
+  auto e=findEvent(h);if(!e)return 0xe401;
+  if(e->writable==h)e->writable=0;else e->readable=0;
+  // Pending wait IDs never alias another object, even after slot reuse.
+  // With both ends closed, a pending wait can only be canceled in this model.
+  if(!e->writable&&!e->readable)*e=Event{};
+  return 0;
+ }
+ uint32_t signalEvent(uint32_t h){
+  auto e=findEvent(h);if(!e||e->writable!=h)return 0xe401;
+  e->signaled=true;notifyReady(e->id);return 0;
+ }
+ uint32_t clearEvent(uint32_t h,bool reset){
+  auto e=findEvent(h);if(!e||(reset&&e->readable!=h))return 0xe401;
+  if(reset&&!e->signaled)return 0xfa01;
+  e->signaled=false;return 0;
+ }
+ // Wait references are stable object IDs, not reusable slots or guest memory.
  void completeWait(Thread& t,uint32_t result,size_t index=0){
   t.regs[0]=result;if(!result)t.regs[1]=index;
   t.waitCount=0;t.waitIds.fill(0);t.state=ThreadState::Runnable;
  }
- void notifyExit(uint64_t id){
+ void notifyReady(uint64_t id){
   for(auto& t:threads)if(t.state==ThreadState::Waiting){
    for(size_t i=0;i<t.waitCount;++i)if(t.waitIds[i]==id){completeWait(t,0,i);break;}
   }
@@ -196,8 +253,11 @@ struct Core {
   for(size_t i=0;i<count;++i){
    uint64_t h=0;load(addr+i*4,h,4);
    auto t=h==currentThreadHandle?nullptr:findThread(uint32_t(h));
-   if(!t){write(0,0xe401);return true;}
-   ids[i]=t->id;if(t->state==ThreadState::Exited&&ready==count)ready=i;
+   bool signaled=false;
+   if(t){ids[i]=t->id;signaled=t->state==ThreadState::Exited;}
+   else if(auto e=findEvent(uint32_t(h));e&&e->readable==h){ids[i]=e->id;signaled=e->signaled;}
+   else {write(0,0xe401);return true;}
+   if(signaled&&ready==count)ready=i;
   }
   if(ready!=count){write(0,0);write(1,ready);return true;}
   if(!timeout){write(0,0xea01);return true;}
@@ -215,7 +275,7 @@ struct Core {
  void schedule(bool exiting){
   clearExclusive();
   auto& old=threads[currentThread];
-  if(exiting){old.state=ThreadState::Exited;notifyExit(old.id);if(!old.handle){clearThreadLocal(currentThread);old=Thread{};}}
+  if(exiting){old.state=ThreadState::Exited;notifyReady(old.id);if(!old.handle){clearThreadLocal(currentThread);old=Thread{};}}
   else {old.regs=x;old.simd=simd;old.fpsr=fpsr;old.pc=pc;old.sp=sp;old.n=nf;old.z=zf;old.c=cf;old.v=vf;}
   for(size_t offset=1;offset<=threads.size();++offset){
    size_t i=(currentThread+offset)%threads.size();auto& t=threads[i];
@@ -258,7 +318,7 @@ struct Core {
   for(auto& s:sessions)if(s.service==Service::None){s={service,nextSessionHandle++,false};return s.handle;}
   return 0;
  }
- uint32_t closeHandle(uint32_t h){if(auto s=findSession(h)){if(micOwner==h){mic.clear();micOwner=0;}if(audioOwner==h){audioOut.clear();audioOwner=0;}if(netOwner==h)resetNet();if(saveOwner==h){save.discard();saveOwner=0;}*s=Session{};return 0;}return closeThread(h);}
+ uint32_t closeHandle(uint32_t h){if(auto s=findSession(h)){if(micOwner==h){mic.clear();micOwner=0;}if(audioOwner==h){audioOut.clear();audioOwner=0;}if(netOwner==h)resetNet();if(saveOwner==h){save.discard();saveOwner=0;}*s=Session{};return 0;}if(findEvent(h))return closeEvent(h);return closeThread(h);}
  uint32_t connectPort(uint64_t addr,uint32_t& handle){
   if(!mapped)return 0xd401;
   const std::array<uint8_t,4> name={'s','m',':',0};
@@ -413,30 +473,40 @@ struct Core {
  }
  bool step(uint32_t w){
   unsigned d=w&31,n=(w>>5)&31;
+  // NZCV user-accessible flag register. Only bits 31:28 are meaningful.
+  if((w&0xffffffe0u)==0xd53b4200u){write(d,(uint64_t(nf)<<31)|(uint64_t(zf)<<30)|(uint64_t(cf)<<29)|(uint64_t(vf)<<28));return true;}
+  if((w&0xffffffe0u)==0xd51b4200u){const auto v=read(d);nf=bool(v&(1ULL<<31));zf=bool(v&(1ULL<<30));cf=bool(v&(1ULL<<29));vf=bool(v&(1ULL<<28));return true;}
   // AArch64 user-accessible thread ID registers; no host register access.
   if((w&0xffffffe0u)==0xd53bd060u){if(!horizonTestMode||!tlrBase)return false;write(d,threadLocalAddress(currentThread));return true;}
   if((w&0xffffffe0u)==0xd53bd040u){if(!horizonTestMode||!tlrBase)return false;write(d,threads[currentThread].tpidr);return true;}
   if((w&0xffffffe0u)==0xd51bd040u){if(!horizonTestMode||!tlrBase)return false;threads[currentThread].tpidr=read(d);return true;}
   if((w&0xffe0001f)==0xd4000001){ // SVC subset in experimental Horizon mode
    if(!horizonTestMode)return false;
-   clearExclusive(); // conservative kernel-entry invalidation
    unsigned id=(w>>5)&65535;
+   // Preserve the monitor on rejected diagnostic service calls. Supported
+   // kernel entries (including those returning an error code) invalidate it.
+   const auto savedAddress=exclusiveAddress;const auto savedSize=exclusiveSize;
+   auto reject=[&](){exclusiveAddress=savedAddress;exclusiveSize=savedSize;return false;};
+   clearExclusive();
    if(id==6){auto result=queryMemory(read(0),read(2));write(0,result);if(!result)write(1,0);return true;}
    if(id==7){halted=true;return true;}
    if(id==8){uint32_t handle=0;auto result=createThread(read(1),read(2),read(3),uint32_t(read(4)),uint32_t(read(5)),handle);write(0,result);if(!result)write(1,handle);return true;}
    if(id==9){write(0,startThread(uint32_t(read(0))));return true;}
    if(id==10){schedule(true);return true;}
-   if(id==11){auto ns=read(0);if(ns!=0&&ns!=UINT64_MAX&&ns!=UINT64_MAX-1)return false;schedule(false);return true;}
+   if(id==11){auto ns=read(0);if(ns!=0&&ns!=UINT64_MAX&&ns!=UINT64_MAX-1)return reject();schedule(false);return true;}
    if(id==0x1f){uint32_t h=0;auto r=connectPort(read(1),h);write(0,r);if(!r)write(1,h);return true;}
    if(id==0x21){write(0,sendTlsRequest(uint32_t(read(0))));return true;}
    if(id==0x22){write(0,sendUserRequest(read(0),read(1),uint32_t(read(2))));return true;}
-   if(id==0x18)return waitSynchronization();
+   if(id==0x45){uint32_t w=0,r=0;auto result=createEvent(w,r);write(0,result);if(!result){write(1,w);write(2,r);}return true;}
+   if(id==0x11){write(0,signalEvent(uint32_t(read(0))));return true;}
+   if(id==0x12||id==0x17){write(0,clearEvent(uint32_t(read(0)),id==0x17));return true;}
+   if(id==0x18)return waitSynchronization()?true:reject();
    if(id==0x19){write(0,cancelWait(uint32_t(read(0))));return true;}
    if(id==0x16){write(0,closeHandle(uint32_t(read(0))));return true;}
    if(id==0x25||id==0x0c){auto t=findThread(uint32_t(read(1)));if(!t){write(0,0xd401);return true;}write(0,0);write(1,id==0x25?t->id:t->priority);return true;}
 
    if(id==1){auto result=setHeapSize(read(1));write(0,result);if(!result)write(1,heapBase);return true;}
-   return false;
+   return reject();
   }
   if((w&0xfffff0ffu)==0xd503305fu){clearExclusive();return true;} // CLREX
   // Barriers are ordering no-ops in this strictly serial interpreter.
@@ -582,6 +652,31 @@ struct Core {
    if(flags){nf=bool(v&sign);zf=v==0;cf=partial<a||v<partial;vf=bool((~(a^b)&(a^v))&sign);}
    write(d,v);return true;
   }
+  // Widening integer multiply-accumulate. Arithmetic wraps modulo 2^64.
+  const uint32_t longMul=w&0xffe00000u;
+  if(longMul==0x9b200000u||longMul==0x9ba00000u){ // SMADDL/SMSUBL/UMADDL/UMSUBL
+   uint64_t a=uint32_t(read(n)),b=uint32_t(read((w>>16)&31));
+   if(longMul==0x9b200000u){
+    if(a&0x80000000u)a|=0xffffffff00000000ULL;
+    if(b&0x80000000u)b|=0xffffffff00000000ULL;
+   }
+   const uint64_t product=a*b,acc=read((w>>10)&31);
+   write(d,(w&(1u<<15))?acc-product:acc+product);return true;
+  }
+  const uint32_t highMul=w&0xffe0fc00u;
+  if(highMul==0x9b407c00u||highMul==0x9bc07c00u){ // SMULH/UMULH
+   const uint64_t a=read(n),b=read((w>>16)&31);
+   // Compute unsigned high half using 32-bit limbs (no host-specific intrinsics).
+   const uint64_t a0=uint32_t(a),a1=a>>32,b0=uint32_t(b),b1=b>>32;
+   const uint64_t low=a0*b0,t=a1*b0+(low>>32);
+   const uint64_t mid=a0*b1+uint32_t(t);
+   uint64_t hi=a1*b1+(t>>32)+(mid>>32);
+   if(highMul==0x9b407c00u){ // signed high half via modular correction
+    if(a>>63)hi-=b;
+    if(b>>63)hi-=a;
+   }
+   write(d,hi);return true;
+  }
   if((w&0x7fe00000)==0x1b000000){ // MADD/MSUB (MUL/MNEG aliases)
    uint64_t product=read(n)*read((w>>16)&31), a=read((w>>10)&31);
    uint64_t v=(w&(1u<<15))?a-product:a+product;
@@ -676,6 +771,69 @@ struct Core {
    }
    accumulateFpFlags();simd[d]=out;return true;
   }
+  // Advanced SIMD integer ADD/SUB, modulo each lane width. No flag updates.
+  const auto vectorInt=w&0xbf20fc00u;
+  if(vectorInt==0x0e208400u||vectorInt==0x2e208400u){
+   const unsigned bytes=(w&(1u<<30))?16:8,width=1u<<((w>>22)&3);
+   if(width==8&&bytes==8)return false; // reserved 1D vector encoding
+   const auto& a=simd[n];const auto& b=simd[(w>>16)&31];Vector out{};
+   for(unsigned i=0;i<bytes;i+=width){
+    uint64_t x=0,y=0;for(unsigned j=0;j<width;++j){x|=uint64_t(a[i+j])<<(8*j);y|=uint64_t(b[i+j])<<(8*j);}
+    const auto result=vectorInt==0x0e208400u?x+y:x-y;
+    for(unsigned j=0;j<width;++j)out[i+j]=uint8_t(result>>(8*j));
+   }
+   simd[d]=out;return true;
+  }
+  // SIMD integer comparison masks, independent of guest condition flags.
+  if(vectorInt==0x2e208c00u||vectorInt==0x0e208c00u||
+     vectorInt==0x0e203400u||vectorInt==0x0e203c00u||
+     vectorInt==0x2e203400u||vectorInt==0x2e203c00u){
+   const unsigned bytes=(w&(1u<<30))?16:8,width=1u<<((w>>22)&3);
+   if(width==8&&bytes==8)return false;
+   const auto& a=simd[n];const auto& b=simd[(w>>16)&31];Vector out{};
+   const uint64_t sign=uint64_t{1}<<(width*8-1);
+   for(unsigned i=0;i<bytes;i+=width){
+    uint64_t x=0,y=0;for(unsigned j=0;j<width;++j){x|=uint64_t(a[i+j])<<(8*j);y|=uint64_t(b[i+j])<<(8*j);}
+    bool match=false;
+    switch(vectorInt){
+     case 0x2e208c00u:match=x==y;break; // CMEQ
+     case 0x0e208c00u:match=(x&y)!=0;break; // CMTST
+     case 0x0e203400u:match=(x^sign)>(y^sign);break; // CMGT
+     case 0x0e203c00u:match=(x^sign)>=(y^sign);break; // CMGE
+     case 0x2e203400u:match=x>y;break; // CMHI
+     case 0x2e203c00u:match=x>=y;break; // CMHS
+    }
+    std::fill_n(out.begin()+i,width,match?0xff:0);
+   }
+   simd[d]=out;return true;
+  }
+  // EXT concatenates the active portions of the two input vectors.
+  if((w&0xbfe08400u)==0x2e000000u){
+   const unsigned bytes=(w&(1u<<30))?16:8,offset=(w>>11)&15;
+   if(offset>=bytes)return false;
+   const auto& a=simd[n];const auto& b=simd[(w>>16)&31];Vector out{};
+   for(unsigned i=0;i<bytes;++i)out[i]=i+offset<bytes?a[i+offset]:b[i+offset-bytes];
+   simd[d]=out;return true;
+  }
+  // ZIP/UZP/TRN: interleave, deinterleave or transpose vector lanes.
+  const auto permute=w&0xbf20fc00u;
+  if(permute==0x0e003800u||permute==0x0e007800u||
+     permute==0x0e001800u||permute==0x0e005800u||
+     permute==0x0e002800u||permute==0x0e006800u){
+   const unsigned bytes=(w&(1u<<30))?16:8,width=1u<<((w>>22)&3),count=bytes/width;
+   if(count<2)return false;
+   const auto& a=simd[n];const auto& b=simd[(w>>16)&31];Vector out{};
+   const unsigned part=(w>>14)&1;
+   for(unsigned i=0;i<count;++i){
+    unsigned index=0;bool second=false;
+    if(permute==0x0e003800u||permute==0x0e007800u){index=part*(count/2)+i/2;second=i%2;}
+    else if(permute==0x0e001800u||permute==0x0e005800u){index=2*(i%(count/2))+part;second=i>=count/2;}
+    else{index=2*(i/2)+part;second=i%2;}
+    const auto& src=second?b:a;
+    std::copy_n(src.begin()+index*width,width,out.begin()+i*width);
+   }
+   simd[d]=out;return true;
+  }
   // AArch64 SIMD register transport and bitwise operations.
   const unsigned vecLogic=w&0xbfe0fc00u;
   if(vecLogic==0x0e201c00u||vecLogic==0x0e601c00u||vecLogic==0x0ea01c00u||vecLogic==0x0ee01c00u||vecLogic==0x2e201c00u){
@@ -747,19 +905,23 @@ struct Core {
    uint64_t addr=pc-4+off*4;if(!canAccess(addr,bytes,Read))return false;
    vectorLoad(d,addr,bytes);return true;
   }
-  if((w&0x3e000000)==0x28000000){ // integer STP/LDP, offset/pre/post-index
+  if((w&0x3e000000)==0x28000000){ // integer STP/LDP, LDPSW, STNP/LDNP
    unsigned opc=w>>30, mode=(w>>23)&3, t2=(w>>10)&31;
    bool loading=w&(1u<<22);
-   if((opc!=0&&opc!=2)||mode==0)return false;
+   // opc=1 is LDPSW only; the non-temporal form is unallocated.
+   if(opc==3||(opc==1&&(!loading||mode==0)))return false;
+   const bool writeback=mode==1||mode==3;
    unsigned size=opc==2?8:4;
    int64_t off=(w>>15)&127;if(off&64)off-=128;off*=size;
    uint64_t base=n==31?sp:read(n), a=mode==1?base:base+off;
    if(!canAccess(a,2*size,loading?Read:Write))return false;
-   if(mode!=2&&n!=31&&(n==d||n==t2))return false;
+   if(writeback&&n!=31&&(n==d||n==t2))return false;
    if(loading&&d==t2)return false;
-   if(loading){uint64_t v,u;load(a,v,size);load(a+size,u,size);write(d,v);write(t2,u);}
+   if(loading){uint64_t v,u;load(a,v,size);load(a+size,u,size);
+    if(opc==1){if(v&0x80000000ULL)v|=0xffffffff00000000ULL;if(u&0x80000000ULL)u|=0xffffffff00000000ULL;}
+    write(d,v);write(t2,u);}
    else {store(a,read(d),size);store(a+size,read(t2),size);}
-   if(mode!=2){if(n==31)sp=base+off;else write(n,base+off);}
+   if(writeback){if(n==31)sp=base+off;else write(n,base+off);}
    return true;
   }
   // Integer loads/stores: unsigned, unscaled, pre/post-index and register offset.

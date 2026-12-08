@@ -1,0 +1,10 @@
+All pipeline cache checks passed
+All pipeline cache checks passed
+Internal ctest changing into directory: /tmp/kodama-v075-cmake
+Test project /tmp/kodama-v075-cmake
+    Start 1: cache_test
+1/1 Test #1: cache_test .......................   Passed    0.03 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =   0.03 sec

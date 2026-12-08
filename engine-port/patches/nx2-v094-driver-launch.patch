@@ -1,0 +1,340 @@
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/EdenApplication.kt b/src/android/app/src/main/java/io/github/zortos293/eden/EdenApplication.kt
+index 6472a97..dcd942f 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/EdenApplication.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/EdenApplication.kt
+@@ -74,7 +74,7 @@ class EdenApplication : Application() {
+         GpuDriverHelper.initializeFreedrenoConfigEarly()
+ 
+         NativeLibrary.playTimeManagerInit()
+-        GpuDriverHelper.initializeDriverParameters()
++        GpuDriverHelper.initializeDriverParameters(forceSystem = true)
+         NativeInput.reloadInputDevices()
+         NativeLibrary.logDeviceInfo()
+         PowerStateUpdater.start()
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/NativeLibrary.kt b/src/android/app/src/main/java/io/github/zortos293/eden/NativeLibrary.kt
+index 21dd65d..bf200ea 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/NativeLibrary.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/NativeLibrary.kt
+@@ -151,7 +151,7 @@ object NativeLibrary {
+         customDriverDir: String?,
+         customDriverName: String?,
+         fileRedirectDir: String?
+-    )
++    ): Int
+ 
+     external fun reloadKeys(): Boolean
+ 
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/model/DriverViewModel.kt b/src/android/app/src/main/java/io/github/zortos293/eden/model/DriverViewModel.kt
+index b3d9e3f..da1395e 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/model/DriverViewModel.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/model/DriverViewModel.kt
+@@ -217,28 +217,20 @@ class DriverViewModel : ViewModel() {
+     // It is the Emulation Fragment's responsibility to load per-game settings so that this function
+     // knows what driver to load.
+     fun onLaunchGame() {
++        if (NativeLibrary.isRunning() || NativeLibrary.isPaused()) return
+         _isDriverReady.value = false
+ 
+         val configuredPath = StringSetting.DRIVER_PATH.getString()
+         viewModelScope.launch {
+             val loaded = withContext(Dispatchers.IO) {
+                 try {
+-                    val path = if (GpuDriverHelper.supportsCustomDriverLoading())
+-                        GpuDriverHelper.kodamaResolveDriverPath(configuredPath) else ""
+-                    val selected = if (path.isEmpty()) GpuDriverMetadata() else GpuDriverHelper.getMetadataFromZip(File(path))
+-                    if (GpuDriverHelper.installedCustomDriverData != selected) {
+-                        if (path.isEmpty() || !GpuDriverHelper.installCustomDriver(File(path))) {
+-                            GpuDriverHelper.installDefaultDriver()
+-                        }
+-                    }
+-                    true
++                    GpuDriverHelper.prepareConfiguredDriver(configuredPath)
+                 } catch (e: kotlinx.coroutines.CancellationException) {
+                     throw e
+                 } catch (e: Exception) {
+                     android.util.Log.w("Kodama", "Custom driver preparation failed; trying system driver", e)
+                     try {
+                         GpuDriverHelper.installDefaultDriver()
+-                        true
+                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                         throw cancelled
+                     } catch (failure: Exception) {
+@@ -248,7 +240,8 @@ class DriverViewModel : ViewModel() {
+                 }
+             }
+             if (loaded) {
+-                val active = GpuDriverHelper.installedCustomDriverData
++                val active = if (GpuDriverHelper.usingCustomLoader)
++                    GpuDriverHelper.installedCustomDriverData else GpuDriverMetadata()
+                 val systemTitle = EdenApplication.appContext.getString(R.string.system_gpu_driver)
+                 _selectedDriverTitle.value = active.name ?: systemTitle
+                 _selectedDriverVersion.value = active.version ?: NativeLibrary.getVulkanDriverVersion().takeIf { !it.isNullOrEmpty() } ?: systemTitle
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/utils/GpuDriverHelper.kt b/src/android/app/src/main/java/io/github/zortos293/eden/utils/GpuDriverHelper.kt
+index 6e2a01c..6db9b40 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/utils/GpuDriverHelper.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/utils/GpuDriverHelper.kt
+@@ -32,7 +32,16 @@ object GpuDriverHelper {
+         NativeFreedrenoConfig.reloadFreedrenoConfig()
+     }
+ 
+-    fun initializeDriverParameters() {
++    private const val LOADER_FAILED = 0
++    private const val LOADER_SYSTEM = 1
++    private const val LOADER_CUSTOM = 2
++    private const val LOADER_BUSY = 3
++    @Volatile private var loaderResult = LOADER_FAILED
++    @Volatile private var loadedArchive: Triple<String, Long, Long>? = null
++
++    val usingCustomLoader: Boolean get() = loaderResult == LOADER_CUSTOM
++
++    fun initializeDriverParameters(forceSystem: Boolean = false): Int {
+         try {
+             // Initialize the file redirection directory.
+             fileRedirectionPath = EdenApplication.appContext
+@@ -50,12 +59,17 @@ object GpuDriverHelper {
+         NativeFreedrenoConfig.reloadFreedrenoConfig()
+ 
+         // Initialize GPU driver.
+-        NativeLibrary.initializeGpuDriver(
++        val result = NativeLibrary.initializeGpuDriver(
+             hookLibPath,
+             driverInstallationPath,
+-            installedCustomDriverData.libraryName,
++            if (forceSystem) null else installedCustomDriverData.libraryName,
+             fileRedirectionPath
+         )
++        if (result != LOADER_BUSY) {
++            loaderResult = result
++            loadedArchive = null
++        }
++        return result
+     }
+ 
+     // Check only the configured local package, never download or guess a GPU driver.
+@@ -88,10 +102,27 @@ object GpuDriverHelper {
+         return drivers
+     }
+ 
+-    fun installDefaultDriver() {
+-        // Removing the installed driver will result in the backend using the default system driver.
+-        File(driverInstallationPath!!).deleteRecursively()
+-        initializeDriverParameters()
++    fun installDefaultDriver(): Boolean {
++        // Switch loaders before removing the previous installation. Do not delete a live driver.
++        if (initializeDriverParameters(forceSystem = true) != LOADER_SYSTEM) return false
++        return File(driverInstallationPath!!).deleteRecursively()
++    }
++
++    // Called on the launch IO dispatcher, never from the render loop. No downloads or guesses.
++    @Synchronized
++    fun prepareConfiguredDriver(configuredPath: String): Boolean {
++        if (NativeLibrary.isRunning() || NativeLibrary.isPaused()) return false
++        val path = if (supportsCustomDriverLoading()) kodamaResolveDriverPath(configuredPath) else ""
++        if (path.isEmpty()) {
++            return loaderResult == LOADER_SYSTEM || installDefaultDriver()
++        }
++        val file = File(path)
++        val identity = Triple(file.canonicalPath, file.length(), file.lastModified())
++        if (loaderResult == LOADER_CUSTOM && loadedArchive == identity) return true
++        if (installCustomDriver(file)) return true
++        // Native loading already tries the system loader once when a custom open fails.
++        // Do not open it a second time merely because the requested custom loader was rejected.
++        return loaderResult == LOADER_SYSTEM || installDefaultDriver()
+     }
+ 
+     fun copyDriverToInternalStorage(driverUri: Uri): Boolean {
+@@ -121,50 +152,18 @@ object GpuDriverHelper {
+      * other user data and also unzipped into the installation directory
+      */
+     fun installCustomDriver(driverUri: Uri): Boolean {
+-        // Revert to system default in the event the specified driver is bad.
+-        installDefaultDriver()
+-
+-        // Ensure we have directories.
+         initializeDirectories()
+-
+-        // Copy the zip file URI to user data
+-        val copiedFile =
+-            FileUtil.copyUriToInternalStorage(driverUri, driverStoragePath) ?: return false
+-
+-        // Validate driver
+-        val metadata = getMetadataFromZip(copiedFile)
+-        if (metadata.name == null) {
+-            copiedFile.delete()
+-            return false
+-        }
+-
+-        if (metadata.minApi > Build.VERSION.SDK_INT) {
+-            copiedFile.delete()
+-            return false
+-        }
+-
+-        // Unzip the driver.
+-        try {
+-            FileUtil.unzipToInternalStorage(
+-                copiedFile.path,
+-                File(driverInstallationPath!!)
+-            )
+-        } catch (e: SecurityException) {
+-            return false
+-        }
+-
+-        // Initialize the driver parameters.
+-        initializeDriverParameters()
+-
+-        return true
++        val copiedFile = FileUtil.copyUriToInternalStorage(driverUri, driverStoragePath) ?: return false
++        return installCustomDriver(copiedFile)
+     }
+ 
+     /**
+      * Unzips driver into installation directory
+      */
+     fun installCustomDriver(driver: File): Boolean {
+-        // Revert to system default in the event the specified driver is bad.
+-        installDefaultDriver()
++        // Reject malformed archives before replacing the existing installation.
++        if (kodamaResolveDriverPath(driver.path).isEmpty()) return false
++        if (!installDefaultDriver()) return false
+ 
+         // Ensure we have directories.
+         initializeDirectories()
+@@ -183,10 +182,11 @@ object GpuDriverHelper {
+             return false
+         }
+ 
+-        // Initialize the driver parameters.
+-        initializeDriverParameters()
+-
+-        return true
++        // The native loader reports which library actually opened.
++        val identity = Triple(driver.canonicalPath, driver.length(), driver.lastModified())
++        val result = initializeDriverParameters()
++        if (result == LOADER_CUSTOM) loadedArchive = identity
++        return result == LOADER_CUSTOM
+     }
+ 
+     /**
+diff --git a/src/android/app/src/main/jni/kodama_driver_launch.h b/src/android/app/src/main/jni/kodama_driver_launch.h
+new file mode 100644
+index 0000000..a1abbc6
+--- /dev/null
++++ b/src/android/app/src/main/jni/kodama_driver_launch.h
+@@ -0,0 +1,16 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++namespace KodamaDriverLaunch {
++// Keep these values in sync with GpuDriverHelper. Loader success is not a GPU benchmark.
++enum class Result : int { Failed = 0, System = 1, Custom = 2, Busy = 3 };
++struct Selection { void* handle; Result result; };
++template<class OpenCustom, class OpenSystem, class Accept>
++Selection Select(bool requested, bool busy, OpenCustom custom, OpenSystem system, Accept accept) {
++    if (busy) return {nullptr, Result::Busy};
++    if (requested) {
++        if (auto* handle = custom(); accept(handle)) return {handle, Result::Custom};
++    }
++    if (auto* handle = system(); accept(handle)) return {handle, Result::System};
++    return {nullptr, Result::Failed};
++}
++}
+diff --git a/src/android/app/src/main/jni/native.cpp b/src/android/app/src/main/jni/native.cpp
+index 7d5d507..68f1965 100644
+--- a/src/android/app/src/main/jni/native.cpp
++++ b/src/android/app/src/main/jni/native.cpp
+@@ -91,6 +91,7 @@ extern "C" {
+ #include "hid_core/hid_types.h"
+ #include "input_common/drivers/virtual_amiibo.h"
+ #include "jni/native.h"
++#include "jni/kodama_driver_launch.h"
+ #include "video_core/frame_gen/lossless_dll.h"
+ #include "video_core/renderer_base.h"
+ #include "video_core/renderer_vulkan/renderer_vulkan.h"
+@@ -158,12 +159,15 @@ void EmulationSession::SetNativeWindow(ANativeWindow* native_window) {
+     m_native_window = native_window;
+ }
+ 
+-void EmulationSession::InitializeGpuDriver(const std::string& hook_lib_dir,
++int EmulationSession::InitializeGpuDriver(const std::string& hook_lib_dir,
+                                            const std::string& custom_driver_dir,
+                                            const std::string& custom_driver_name,
+                                            const std::string& file_redirect_dir) {
++    using KodamaDriverLaunch::Result;
++    // Serialize with window creation and teardown. Never swap drivers under a live window.
++    std::scoped_lock lock(m_mutex);
++    if (m_window || m_is_running) return static_cast<int>(Result::Busy);
+ #ifdef ARCHITECTURE_arm64
+-    void* handle{};
+     const char* file_redirect_dir_{};
+     int featureFlags{};
+ 
+@@ -173,20 +177,26 @@ void EmulationSession::InitializeGpuDriver(const std::string& hook_lib_dir,
+         file_redirect_dir_ = file_redirect_dir.c_str();
+     }
+ 
+-    // Try to load a custom driver.
+-    if (custom_driver_name.size()) {
+-        handle = adrenotools_open_libvulkan(
++    const auto chosen = KodamaDriverLaunch::Select(!custom_driver_name.empty(), false,
++        [&] { return adrenotools_open_libvulkan(
+             RTLD_NOW, featureFlags | ADRENOTOOLS_DRIVER_CUSTOM, nullptr, hook_lib_dir.c_str(),
+-            custom_driver_dir.c_str(), custom_driver_name.c_str(), file_redirect_dir_, nullptr);
+-    }
+-
+-    // Try to load the system driver.
+-    if (!handle) {
+-        handle = adrenotools_open_libvulkan(RTLD_NOW, featureFlags, nullptr, hook_lib_dir.c_str(),
+-                                            nullptr, nullptr, file_redirect_dir_, nullptr);
+-    }
+-
+-    m_vulkan_library = std::make_shared<Common::DynamicLibrary>(handle);
++            custom_driver_dir.c_str(), custom_driver_name.c_str(), file_redirect_dir_, nullptr); },
++        [&] { return adrenotools_open_libvulkan(RTLD_NOW, featureFlags, nullptr, hook_lib_dir.c_str(),
++                                               nullptr, nullptr, file_redirect_dir_, nullptr); },
++        [](void* handle) {
++            if (!handle) return false;
++            if (dlsym(handle, "vkGetInstanceProcAddr")) return true;
++            dlclose(handle);
++            return false;
++        });
++    m_vulkan_library = std::make_shared<Common::DynamicLibrary>(chosen.handle);
++    if (!custom_driver_name.empty() && chosen.result != Result::Custom) {
++        LOG_WARNING(Frontend, "Custom Vulkan loader unavailable; launch result {}", static_cast<int>(chosen.result));
++    }
++    return static_cast<int>(chosen.result);
++#else
++    // Non-arm64 uses the renderer's own system-library loading path, as before.
++    return static_cast<int>(Result::System);
+ #endif
+ }
+ 
+@@ -809,7 +819,7 @@ jboolean Java_io_github_zortos293_eden_NativeLibrary_doesUpdateMatchProgram(JNIE
+     return false;
+ }
+ 
+-void JNICALL Java_io_github_zortos293_eden_NativeLibrary_initializeGpuDriver(JNIEnv* env,
++jint JNICALL Java_io_github_zortos293_eden_NativeLibrary_initializeGpuDriver(JNIEnv* env,
+                                                                        [[maybe_unused]] jclass clazz,
+                                                                        jstring hook_lib_dir,
+                                                                        jstring custom_driver_dir,
+@@ -831,7 +841,7 @@ void JNICALL Java_io_github_zortos293_eden_NativeLibrary_initializeGpuDriver(JNI
+         if (tu_breadcrumbs) LOG_INFO(Frontend, "[Freedreno]   TU_BREADCRUMBS={}", tu_breadcrumbs);
+     }
+ 
+-    EmulationSession::GetInstance().InitializeGpuDriver(
++    return EmulationSession::GetInstance().InitializeGpuDriver(
+         Common::Android::GetJString(env, hook_lib_dir),
+         Common::Android::GetJString(env, custom_driver_dir),
+         Common::Android::GetJString(env, custom_driver_name),
+diff --git a/src/android/app/src/main/jni/native.h b/src/android/app/src/main/jni/native.h
+index e0407b1..6d27785 100644
+--- a/src/android/app/src/main/jni/native.h
++++ b/src/android/app/src/main/jni/native.h
+@@ -34,7 +34,7 @@ public:
+     void SetNativeWindow(ANativeWindow* native_window);
+     void SurfaceChanged();
+ 
+-    void InitializeGpuDriver(const std::string& hook_lib_dir, const std::string& custom_driver_dir,
++    int InitializeGpuDriver(const std::string& hook_lib_dir, const std::string& custom_driver_dir,
+                              const std::string& custom_driver_name,
+                              const std::string& file_redirect_dir);
+ 

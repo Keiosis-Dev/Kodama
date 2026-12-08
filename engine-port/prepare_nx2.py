@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 URL='https://github.com/eden-nx2/eden-nx2.git'
 TAG='v1.0.0'
-COMMIT_PREFIX='54f8579'  # published release commit; check resolved commit before patching
+COMMIT='54f8579b5fec8a6040b4eae9430fbce941b2a015'  # exact audited source revision
 APP_ID='org.kodama.emulator'
 OLD_ID='com.eden.eden_nx2'
 ANDROID='http://schemas.android.com/apk/res/android'
@@ -73,7 +73,7 @@ def main():
         subprocess.run(['git','clone','--branch',TAG,'--depth','1',URL,str(dest)],check=True)
     if run('git','status','--porcelain',cwd=dest): raise ValueError('Upstream checkout must be clean.')
     revision=run('git','rev-parse','HEAD',cwd=dest)
-    if not revision.startswith(COMMIT_PREFIX) or run('git','rev-parse',TAG+'^{commit}',cwd=dest)!=revision: raise ValueError('Unexpected upstream commit; refusing to patch.')
+    if revision != COMMIT or run('git','rev-parse',TAG+'^{commit}',cwd=dest)!=revision: raise ValueError('Unexpected upstream commit; refusing to patch.')
     if not (dest/'LICENSE.txt').is_file(): raise ValueError('Upstream license missing.')
     if not (dest/'.github/workflows/android.yml').is_file(): raise ValueError('Upstream Android CI missing.')
     subprocess.run(['git','submodule','update','--init','--recursive'],cwd=dest,check=True)

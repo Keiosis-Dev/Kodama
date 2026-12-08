@@ -1,0 +1,11 @@
+# Kodama v0.81 — integration checkpoint
+
+Base: repository snapshot ea68c5e10f04cb83da101f1bd66211873f794d55 (v0.69). Versions 0.70–0.73 are not in this archive. Do not treat this as a replacement for those unprovided versions.
+
+- `performance/` contains all seven original standalone modules 0.74–0.80. The driver module's archive was normalized into its own directory; its files are unchanged.
+- Both Android build workflows now run all seven C++17 host suites with warnings-as-errors and undefined-behavior sanitizer before building.
+- The v0.75 cache is used by the **legacy diagnostic** Vulkan compute pipeline, not by the staged NX2 gameplay renderer. Android passes a fixed private cache path; the host test passes a temporary cache path. Cache initialization and serialization run on the existing synchronous diagnostic worker. A single probe mutex coordinates calls. No additional workers are created. The cache is validated by vendor, device and pipeline UUID. Only a complete bounded result is saved. Cache failure does not prevent an uncached compute test except for device loss. The CI software Vulkan test now checks cold creation, warm reuse and recovery from a corrupt file.
+- `tools/export_nx2_source.sh` obtains the exact upstream revision cited by the original performance staging script. Run it in Codespaces to produce `Kodama-NX2-upstream-source.zip`; attach that ZIP to the conversation. It archives tracked upstream files only, without submodule contents, credentials or local game data. Actual NX2 integration requires inspection of this upstream source and may require submodule source later. The current stage scripts are preserved.
+
+## Verification and limitations
+All seven host suites passed with GCC and UBSan in this environment. Vulkan headers and the Android SDK are not available here, so the modified Vulkan/JNI path is not compiled or executed locally. The upstream checkout could not be fetched in this environment (network resolution unavailable). The new CI checks are not yet run. No APK, game compatibility or performance improvement is claimed. The legacy diagnostic app's version is intentionally unchanged; this is a source integration checkpoint, not a new release.

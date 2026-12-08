@@ -4,15 +4,16 @@
 #include <cstring>
 #include <string>
 #include "shader_ir.hpp"
+#include "../../../../performance/kodama-v075-cache/pipeline_cache.h"
 namespace kodama::shader {
 // Private IR only; one workgroup, not a guest renderer.
-inline std::string dispatchDiagnostic(VkPhysicalDevice physical,uint32_t family,const Program& program,uint32_t input){
+inline std::string dispatchDiagnostic(VkPhysicalDevice physical,uint32_t family,const Program& program,uint32_t input,const std::string& cachePath={},std::string* cacheNote=nullptr){
  std::vector<uint32_t> code;uint32_t expected=0;
  if(!compile(program,code)||!evaluate(program,input,expected))return "FAIL: invalid private IR";
  struct Resources{
   VkDevice device=VK_NULL_HANDLE;VkBuffer buffer=VK_NULL_HANDLE;VkDeviceMemory memory=VK_NULL_HANDLE;
   VkDescriptorSetLayout setLayout=VK_NULL_HANDLE;VkDescriptorPool descriptors=VK_NULL_HANDLE;
-  VkPipelineLayout layout=VK_NULL_HANDLE;VkShaderModule module=VK_NULL_HANDLE;VkPipeline pipeline=VK_NULL_HANDLE;
+  VkPipelineLayout layout=VK_NULL_HANDLE;VkShaderModule module=VK_NULL_HANDLE;VkPipeline pipeline=VK_NULL_HANDLE;VkPipelineCache cache=VK_NULL_HANDLE;
   VkCommandPool commands=VK_NULL_HANDLE;VkFence fence=VK_NULL_HANDLE;void* mapped=nullptr;bool pending=false;
   ~Resources(){if(!device)return; // Never free in-flight objects. A hung driver can block cleanup.
    if(pending)vkDeviceWaitIdle(device);
@@ -20,6 +21,7 @@ inline std::string dispatchDiagnostic(VkPhysicalDevice physical,uint32_t family,
    if(fence)vkDestroyFence(device,fence,nullptr);
    if(commands)vkDestroyCommandPool(device,commands,nullptr);
    if(pipeline)vkDestroyPipeline(device,pipeline,nullptr);
+   if(cache)vkDestroyPipelineCache(device,cache,nullptr);
    if(module)vkDestroyShaderModule(device,module,nullptr);
    if(layout)vkDestroyPipelineLayout(device,layout,nullptr);
    if(descriptors)vkDestroyDescriptorPool(device,descriptors,nullptr);
@@ -66,7 +68,29 @@ inline std::string dispatchDiagnostic(VkPhysicalDevice physical,uint32_t family,
  VkShaderModuleCreateInfo sm{};sm.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;sm.codeSize=code.size()*sizeof(uint32_t);sm.pCode=code.data();
  v=vkCreateShaderModule(r.device,&sm,nullptr,&r.module);if(v!=VK_SUCCESS)return fail("shader module",v);
  VkComputePipelineCreateInfo cp{};cp.sType=VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;cp.layout=r.layout;cp.basePipelineIndex=-1;cp.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;cp.stage.module=r.module;cp.stage.pName="main";
- v=vkCreateComputePipelines(r.device,VK_NULL_HANDLE,1,&cp,nullptr,&r.pipeline);if(v!=VK_SUCCESS)return fail("compute pipeline",v);
+ // Optional cache for this synchronous diagnostic only, not the NX2 game renderer.
+ VkPhysicalDeviceProperties props{};vkGetPhysicalDeviceProperties(physical,&props);
+ cache::Device identity{props.vendorID,props.deviceID,{}};
+ std::copy_n(props.pipelineCacheUUID,identity.uuid.size(),identity.uuid.begin());
+ std::string note="disabled";
+ if(!cachePath.empty()){
+  try{
+   auto blob=cache::load(cachePath,identity);
+   VkPipelineCacheCreateInfo ci{};ci.sType=VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+   ci.initialDataSize=blob.size();ci.pInitialData=blob.empty()?nullptr:blob.data();
+   auto cv=vkCreatePipelineCache(r.device,&ci,nullptr,&r.cache);
+   note=blob.empty()?"cold":"loaded";
+   if(cv==VK_ERROR_DEVICE_LOST)return fail("pipeline cache device lost",cv);
+   if(cv!=VK_SUCCESS){r.cache=VK_NULL_HANDLE;note="unavailable";
+    if(!blob.empty()){ci.initialDataSize=0;ci.pInitialData=nullptr;
+     cv=vkCreatePipelineCache(r.device,&ci,nullptr,&r.cache);
+     if(cv==VK_ERROR_DEVICE_LOST)return fail("pipeline cache device lost",cv);
+     if(cv==VK_SUCCESS)note="rebuilt";else r.cache=VK_NULL_HANDLE;
+    }
+   }
+  }catch(const std::exception&){note="unavailable";}
+ }
+ v=vkCreateComputePipelines(r.device,r.cache,1,&cp,nullptr,&r.pipeline);if(v!=VK_SUCCESS)return fail("compute pipeline",v);
  VkCommandPoolCreateInfo pi{};pi.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;pi.queueFamilyIndex=family;
  v=vkCreateCommandPool(r.device,&pi,nullptr,&r.commands);if(v!=VK_SUCCESS)return fail("compute command pool",v);
  VkCommandBufferAllocateInfo ca{};ca.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;ca.commandPool=r.commands;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;
@@ -87,14 +111,27 @@ inline std::string dispatchDiagnostic(VkPhysicalDevice physical,uint32_t family,
  std::array<uint32_t,3> actual{};std::memcpy(actual.data(),r.mapped,bytes);
  if(actual[0]!=initial[0]||actual[2]!=initial[2])return "FAIL: compute input or guard changed";
  if(actual[1]!=expected)return "FAIL: compute result "+std::to_string(actual[1])+" expected "+std::to_string(expected);
+ if(r.cache){
+  // One owner, completed dispatch; never serialize incomplete or oversized data.
+  try{
+   size_t size=0;
+   if(vkGetPipelineCacheData(r.device,r.cache,&size,nullptr)==VK_SUCCESS&&size>=32&&size<=cache::max_payload){
+    cache::Bytes blob(size);
+    if(vkGetPipelineCacheData(r.device,r.cache,&size,blob.data())==VK_SUCCESS&&size<=blob.size()){
+     blob.resize(size);note+=cache::save(cachePath,identity,blob)?"; saved":"; not saved";
+    }else note+="; not saved";
+   }else note+="; not saved";
+  }catch(const std::exception&){note+="; not saved";}
+ }
+ if(cacheNote)*cacheNote=note;
  return "PASS: compute result "+std::to_string(actual[1])+" matches CPU reference";
 }
-inline std::string smokeCompute(VkPhysicalDevice physical,uint32_t family){
+inline std::string smokeCompute(VkPhysicalDevice physical,uint32_t family,const std::string& cachePath={}){
  const Program all={{Op::Input},{Op::Constant,0xffffffffu},{Op::Add,0,1},{Op::Sub,2,1},{Op::Mul,3,1},{Op::And,4,1},{Op::Or,5,0},{Op::Xor,6,1}};
  const Program mixed={{Op::Input},{Op::Constant,3},{Op::Mul,0,1},{Op::Constant,0xD4AF3701},{Op::Xor,2,3}};
- auto result=dispatchDiagnostic(physical,family,all,0x87654321u);if(result.rfind("PASS:",0)!=0)return result;
- result=dispatchDiagnostic(physical,family,mixed,7);if(result.rfind("PASS:",0)!=0)return result;
- result=dispatchDiagnostic(physical,family,{{Op::Constant,42}},0);if(result.rfind("PASS:",0)!=0)return result;
- return "PASS: 3 private IR compute dispatches match CPU reference; input and guard unchanged";
+ std::string note;auto result=dispatchDiagnostic(physical,family,all,0x87654321u,cachePath,&note);if(result.rfind("PASS:",0)!=0)return result;
+ result=dispatchDiagnostic(physical,family,mixed,7,cachePath);if(result.rfind("PASS:",0)!=0)return result;
+ result=dispatchDiagnostic(physical,family,{{Op::Constant,42}},0,cachePath);if(result.rfind("PASS:",0)!=0)return result;
+ return "PASS: 3 private IR compute dispatches match CPU reference; input and guard unchanged; pipeline cache: "+note;
 }
 }

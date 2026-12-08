@@ -1,0 +1,25 @@
+name: Export Kodama NX2 engine source
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test exact-revision archive exporter
+        run: python3 engine-port/test_capture_nx2_source.py
+      - name: Export tracked engine source only
+        run: |
+          bash tools/export_nx2_source.sh
+          sha256sum Kodama-NX2-upstream-source.zip > nx2-source.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kodama-NX2-upstream-source
+          path: |
+            Kodama-NX2-upstream-source.zip
+            nx2-source.sha256
+          if-no-files-found: error
+          retention-days: 7

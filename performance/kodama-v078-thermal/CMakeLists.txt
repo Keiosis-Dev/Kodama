@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(kodama_thermal_policy LANGUAGES CXX)
+enable_testing()
+add_executable(thermal_test tests/thermal_test.cpp)
+target_include_directories(thermal_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(thermal_test PRIVATE cxx_std_17)
+add_test(NAME thermal_policy COMMAND thermal_test)

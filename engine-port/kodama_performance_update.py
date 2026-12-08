@@ -167,7 +167,9 @@ public final class KodamaSetupHelp {
 }
 '''
 
-def stage(root):
+def stage(root, require_engine=False):
+    if require_engine and not (root/'src/android/app/src/main/java/io/github/zortos293/eden/utils/GameEngine.kt').is_file():
+        raise ValueError('Missing pinned gameplay engine hook; refusing partial performance staging')
     main=root/'src/android/app/src/main'; java=main/'java'; dest=java/'org/kodama/ui'
     header=dest/'KodamaSettingsHeader.java'; appearance=dest/'KodamaAppearance.java'
     if not header.is_file() or not appearance.is_file(): raise ValueError('Stage v0.60 appearance first')
@@ -683,6 +685,13 @@ class Tests(unittest.TestCase):
             self.assertLess(text.index('super.onCreate'),text.index('configureWindow(this)'))
             self.assertIn('KodamaSetupHelp.menu',(p/'KodamaSettingsHeader.java').read_text())
             self.assertIn('https://en-americas-support.nintendo.com',(p/'KodamaSetupHelp.java').read_text())
+    def test_required_engine_hook_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d); a,p=self.fixture(root); orig=a.read_text()
+            with self.assertRaisesRegex(ValueError, 'Missing pinned gameplay engine hook'):
+                stage(root, require_engine=True)
+            self.assertEqual(a.read_text(),orig)
+            self.assertFalse((p/'KodamaPerformance.java').exists())
     def test_missing_hook(self):
         with tempfile.TemporaryDirectory() as d:
             a,p=self.fixture(pathlib.Path(d)); a.write_text(a.read_text().replace('fun launch','fun other')); orig=a.read_text()
@@ -770,6 +779,6 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--test',action='store_true'); parser.add_argument('--stage',type=pathlib.Path); args=parser.parse_args()
     try:
         if args.test: unittest.main(argv=[sys.argv[0]])
-        elif args.stage: stage(args.stage.resolve())
+        elif args.stage: stage(args.stage.resolve(), require_engine=True)
         else: install(pathlib.Path.cwd())
     except (ValueError,OSError) as e: sys.exit(str(e))

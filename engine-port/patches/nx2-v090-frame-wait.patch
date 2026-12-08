@@ -1,0 +1,114 @@
+diff --git a/src/video_core/renderer_vulkan/kodama_frame_wait.h b/src/video_core/renderer_vulkan/kodama_frame_wait.h
+new file mode 100644
+index 0000000..89d3393
+--- /dev/null
++++ b/src/video_core/renderer_vulkan/kodama_frame_wait.h
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <chrono>
++#include <thread>
++
++namespace Vulkan::Kodama {
++
++// A late deadline is already satisfied. Future deadlines are delegated once to a
++// blocking sleeper, whose contract is to wait until the specified steady-clock time.
++// This avoids the scheduler-yield loop on Android without changing the deadline.
++template <typename Clock, typename Sleeper>
++void WaitForDeadline(typename Clock::time_point deadline, Sleeper sleep_until) {
++    if (Clock::now() < deadline) {
++        sleep_until(deadline);
++    }
++}
++
++inline void WaitForFrameDeadline(std::chrono::steady_clock::time_point deadline) {
++    WaitForDeadline<std::chrono::steady_clock>(deadline, [](auto target) {
++        std::this_thread::sleep_until(target);
++    });
++}
++
++} // namespace Vulkan::Kodama
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.cpp b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+index d2c152e..980ad39 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+@@ -20,6 +20,9 @@
+ #ifdef HAS_LSFG
+ #include "video_core/renderer_vulkan/present/lsfg_common.h"
+ #endif
++#ifdef __ANDROID__
++#include "video_core/renderer_vulkan/kodama_frame_wait.h"
++#endif
+ #include "video_core/renderer_vulkan/vk_present_manager.h"
+ #include "video_core/renderer_vulkan/vk_scheduler.h"
+ #include "video_core/renderer_vulkan/vk_swapchain.h"
+@@ -57,13 +60,17 @@ void SleepUntil(std::chrono::steady_clock::time_point deadline) {
+     }
+ }
+ 
+-// Sleeps short of the deadline and yields through the last millisecond: for the start of the
+-// game's frame (HostVsync), where a timer tick of overshoot would show as uneven frame times.
++// For the start of the game's frame (HostVsync). On Android, prefer a blocking wait
++// to avoid consuming CPU time on the final millisecond; timer overshoot needs device testing.
+ void WaitUntil(std::chrono::steady_clock::time_point deadline) {
++#ifdef __ANDROID__
++    Kodama::WaitForFrameDeadline(deadline);
++#else
+     SleepUntil(deadline - std::chrono::milliseconds{1});
+     while (std::chrono::steady_clock::now() < deadline) {
+         std::this_thread::yield();
+     }
++#endif
+ }
+ 
+ bool CanStoreToFrame(const vk::PhysicalDevice& physical_device, VkFormat format) {
+diff --git a/src/video_core/renderer_vulkan/vk_scheduler.h b/src/video_core/renderer_vulkan/vk_scheduler.h
+index 7d8167c..fdf356f 100644
+--- a/src/video_core/renderer_vulkan/vk_scheduler.h
++++ b/src/video_core/renderer_vulkan/vk_scheduler.h
+@@ -34,6 +34,9 @@
+ #include "video_core/renderer_vulkan/vk_buffer_arena.h"
+ #include "video_core/renderer_vulkan/fragment_barrier_state.h"
+ #include "video_core/renderer_vulkan/frame_pacer.h"
++#ifdef __ANDROID__
++#include "video_core/renderer_vulkan/kodama_frame_wait.h"
++#endif
+ #include "video_core/renderer_vulkan/vk_master_semaphore.h"
+ #include "video_core/vulkan_common/vulkan_wrapper.h"
+ 
+@@ -349,12 +352,25 @@ public:
+             auto now = std::chrono::steady_clock::now();
+             if (const auto paced = frame_pacer.Next(now, target_fps, game_frame_presents)) {
+                 const auto target_time = *paced;
+-                constexpr auto spin_tail = std::chrono::milliseconds(1);
+                 auto sleep_time = target_time - now;
+                 if (trace) {
+                     trace_requested_ms =
+                         std::chrono::duration<double, std::milli>(sleep_time).count();
+                 }
++#ifdef __ANDROID__
++                // Mobile: block until the same deadline instead of yielding for the final ms.
++                if (trace) {
++                    trace_sleep_ms = trace_requested_ms;
++                }
++                const auto sleep_start = trace ? std::chrono::steady_clock::now()
++                                               : std::chrono::steady_clock::time_point{};
++                Kodama::WaitForFrameDeadline(target_time);
++                if (trace) {
++                    trace_slept_ms = std::chrono::duration<double, std::milli>(
++                        std::chrono::steady_clock::now() - sleep_start).count();
++                }
++#else
++                constexpr auto spin_tail = std::chrono::milliseconds(1);
+                 if (sleep_time > spin_tail * 2) {
+                     if (trace) {
+                         trace_sleep_ms =
+@@ -371,6 +387,7 @@ public:
+                 while (std::chrono::steady_clock::now() < target_time) {
+                     std::this_thread::yield();
+                 }
++#endif
+             }
+         }
+         if (trace) {

@@ -1,0 +1,172 @@
+diff --git a/src/video_core/renderer_vulkan/kodama_memory_boost.h b/src/video_core/renderer_vulkan/kodama_memory_boost.h
+new file mode 100644
+index 0000000..2782d3b
+--- /dev/null
++++ b/src/video_core/renderer_vulkan/kodama_memory_boost.h
+@@ -0,0 +1,90 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <charconv>
++#include <chrono>
++#include <cstdint>
++#include <istream>
++#include <optional>
++#include <string>
++#include <string_view>
++
++namespace Vulkan::Kodama {
++struct HostMemorySample {
++    std::uint64_t available_kib, swap_total_kib, swap_free_kib;
++};
++
++// Read only these three Linux meminfo fields, with explicit KiB units and
++// checked conversion. Missing, duplicate or malformed fields are not healthy.
++inline std::optional<HostMemorySample> ParseHostMemory(std::istream& input) {
++    std::optional<std::uint64_t> available, total, free;
++    std::string line;
++    while (std::getline(input, line)) {
++        std::string_view v{line};
++        const auto colon = v.find(':');
++        if (colon == v.npos) continue;
++        const auto key = v.substr(0, colon);
++        auto* field = key == "MemAvailable" ? &available : key == "SwapTotal" ? &total :
++                      key == "SwapFree" ? &free : nullptr;
++        if (!field) continue;
++        if (*field) return std::nullopt;
++        v.remove_prefix(colon + 1);
++        auto trim = [](std::string_view& s) {
++            const auto first = s.find_first_not_of(" \t\r");
++            if (first == s.npos) s = {};
++            else s.remove_prefix(first);
++        };
++        trim(v);
++        if (v.empty()) return std::nullopt;
++        std::uint64_t value{};
++        const auto [end, ec] = std::from_chars(v.data(), v.data()+v.size(), value);
++        if (ec != std::errc{} || end == v.data()) return std::nullopt;
++        v.remove_prefix(static_cast<std::size_t>(end-v.data()));
++        if (v.empty() || (v.front() != ' ' && v.front() != '\t')) return std::nullopt;
++        trim(v);
++        if (v.substr(0,2) != "kB") return std::nullopt;
++        v.remove_prefix(2); trim(v);
++        if (!v.empty()) return std::nullopt;
++        *field = value;
++    }
++    if (input.bad() || !input.eof() || !available || !total || !free || *free > *total)
++        return std::nullopt;
++    return HostMemorySample{*available, *total, *free};
++}
++
++class MemoryBoostGate {
++public:
++    using Clock = std::chrono::steady_clock;
++    static constexpr std::uint64_t LowKiB = 768 * 1024;
++    static constexpr std::uint64_t RecoveryKiB = 1280 * 1024;
++    bool Observe(std::optional<HostMemorySample> sample, Clock::time_point now) {
++        const bool valid = sample && sample->swap_free_kib <= sample->swap_total_kib;
++        const bool pressure = !valid || sample->available_kib < LowKiB ||
++            (sample->available_kib < RecoveryKiB && sample->swap_total_kib != 0 &&
++             sample->swap_free_kib < sample->swap_total_kib / 2);
++        if (pressure) {
++            blocked = true;
++            recovered_since.reset();
++        } else if (blocked) {
++            if (sample->available_kib < RecoveryKiB) {
++                recovered_since.reset();
++            } else {
++                if (!recovered_since || !last_sample || now <= *last_sample ||
++                    now - *last_sample > std::chrono::seconds{4}) recovered_since = now;
++                if (now - *recovered_since >= std::chrono::seconds{10}) {
++                    blocked = false;
++                    recovered_since.reset();
++                }
++            }
++        }
++        last_sample = now;
++        return !blocked;
++    }
++    void Idle() {
++        recovered_since.reset();
++        last_sample.reset();
++    }
++private:
++    bool blocked = false;
++    std::optional<Clock::time_point> recovered_since, last_sample;
++};
++} // namespace Vulkan::Kodama
+diff --git a/src/video_core/renderer_vulkan/kodama_thermal_boost.h b/src/video_core/renderer_vulkan/kodama_thermal_boost.h
+index e58ce82..a62354b 100644
+--- a/src/video_core/renderer_vulkan/kodama_thermal_boost.h
++++ b/src/video_core/renderer_vulkan/kodama_thermal_boost.h
+@@ -6,6 +6,7 @@
+ #include <mutex>
+ #include <optional>
+ #include <stop_token>
++#include "video_core/renderer_vulkan/kodama_memory_boost.h"
+ 
+ namespace Vulkan::Kodama {
+ using Clock = std::chrono::steady_clock;
+@@ -47,13 +48,14 @@ private:
+ 
+ // Reuse the existing optional boost thread. No thermal polling while idle,
+ // no GPU clock request on every queue submission, no guest pacing changes.
+-template <typename ReadStatus, typename SetBoost>
++template <typename ReadStatus, typename SetBoost, typename ReadMemory>
+ void RunTurboWorker(std::stop_token stop, std::mutex& mutex,
+                     std::condition_variable_any& cv, const Clock::time_point& last_submit,
+-                    ReadStatus read_status, SetBoost set_boost,
++                    ReadStatus read_status, SetBoost set_boost, ReadMemory read_memory,
+                     Clock::duration idle_grace = std::chrono::seconds{1},
+                     Clock::duration sample_interval = std::chrono::seconds{2}) {
+     ThermalBoostGate gate;
++    MemoryBoostGate memory_gate;
+     bool boosted = false;
+     auto next_sample = Clock::time_point::min();
+     std::unique_lock lock{mutex};
+@@ -72,6 +74,7 @@ void RunTurboWorker(std::stop_token stop, std::mutex& mutex,
+         if (!active()) {
+             change(false);
+             gate.Idle();
++            memory_gate.Idle();
+             next_sample = Clock::time_point::min();
+             cv.wait(lock, stop, active);
+             continue;
+@@ -79,9 +82,12 @@ void RunTurboWorker(std::stop_token stop, std::mutex& mutex,
+         if (Clock::now() >= next_sample) {
+             lock.unlock();
+             const int status = read_status();
++            const auto memory = read_memory();
+             lock.lock();
+             const auto now = Clock::now();
+-            const bool allowed = gate.Observe(status, now);
++            const bool thermal_allowed = gate.Observe(status, now);
++            const bool memory_allowed = memory_gate.Observe(memory, now);
++            const bool allowed = thermal_allowed && memory_allowed;
+             next_sample = now + sample_interval;
+             if (stop.stop_requested()) break;
+             if (!active()) continue;
+diff --git a/src/video_core/renderer_vulkan/vk_turbo_mode.cpp b/src/video_core/renderer_vulkan/vk_turbo_mode.cpp
+index 86e1f5b..7ddca3d 100644
+--- a/src/video_core/renderer_vulkan/vk_turbo_mode.cpp
++++ b/src/video_core/renderer_vulkan/vk_turbo_mode.cpp
+@@ -7,6 +7,7 @@
+ #include <adrenotools/driver.h>
+ #include <android/thermal.h>
+ #include <dlfcn.h>
++#include <fstream>
+ #include "video_core/renderer_vulkan/kodama_thermal_boost.h"
+ #endif
+ 
+@@ -91,7 +92,11 @@ void TurboMode::Run(std::stop_token stop_token) {
+     if (thermal) {
+         Kodama::RunTurboWorker(stop_token, m_submission_lock, m_submission_cv,
+                               m_submission_time, [&] { return thermal.Status(); },
+-                              [](bool enabled) { adrenotools_set_turbo(enabled); });
++                              [](bool enabled) { adrenotools_set_turbo(enabled); },
++                              [] {
++                                  std::ifstream meminfo{"/proc/meminfo"};
++                                  return Kodama::ParseHostMemory(meminfo);
++                              });
+     }
+ #endif
+ #else

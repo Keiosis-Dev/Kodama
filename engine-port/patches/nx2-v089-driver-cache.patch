@@ -1,0 +1,152 @@
+diff --git a/src/video_core/renderer_vulkan/kodama_driver_cache_policy.h b/src/video_core/renderer_vulkan/kodama_driver_cache_policy.h
+new file mode 100644
+index 0000000..f1eb3af
+--- /dev/null
++++ b/src/video_core/renderer_vulkan/kodama_driver_cache_policy.h
+@@ -0,0 +1,36 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <span>
++
++namespace Vulkan::Kodama {
++// Bound the temporary host allocation, not the live driver or guest GPU memory.
++inline constexpr std::size_t AndroidDriverCacheLimit = 32U * 1024U * 1024U;
++inline constexpr std::size_t DriverHeaderSize = 32;
++
++constexpr bool DriverCacheSizeAllowed(std::uintmax_t size) {
++    return size >= DriverHeaderSize && size <= AndroidDriverCacheLimit;
++}
++
++constexpr std::uint32_t ReadLE32(const char* bytes) {
++    std::uint32_t value = 0;
++    for (unsigned i = 0; i < 4; ++i) {
++        value |= static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[i])) << (8 * i);
++    }
++    return value;
++}
++
++// VkPipelineCacheHeaderVersionOne, little-endian on Android. Do not change the outer
++// Eden cache format; the opaque payload still receives the driver's own validation.
++inline bool DriverCacheCompatible(std::span<const char> data, std::uint32_t vendor,
++                                  std::uint32_t device, std::span<const std::uint8_t, 16> uuid) {
++    return DriverCacheSizeAllowed(data.size()) &&
++           ReadLE32(data.data()) == DriverHeaderSize && ReadLE32(data.data() + 4) == 1 &&
++           ReadLE32(data.data() + 8) == vendor && ReadLE32(data.data() + 12) == device &&
++           std::equal(uuid.begin(), uuid.end(), data.begin() + 16,
++                      [](std::uint8_t a, char b) { return a == static_cast<unsigned char>(b); });
++}
++} // namespace Vulkan::Kodama
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index ff74f63..6943deb 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -56,6 +56,7 @@
+ #include "video_core/pipeline_cache_files.h"
+ #include "video_core/renderer_vulkan/async_draw_policy.h"
+ #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
++#include "video_core/renderer_vulkan/kodama_driver_cache_policy.h"
+ #include "video_core/renderer_vulkan/maxwell_to_vk.h"
+ #include "video_core/renderer_vulkan/mesh_fallback_limits.h"
+ #include "video_core/renderer_vulkan/pipeline_eviction_policy.h"
+@@ -3876,6 +3877,43 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(
+ bool PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& filename,
+                                                  const vk::PipelineCache& pipeline_cache,
+                                                  u32 cache_version) {
++    // Get a complete snapshot before opening the temporary file. On Android, do not
++    // allocate a potentially multi-gigabyte driver cache during gameplay or shutdown.
++    size_t cache_size = 0;
++    std::vector<char> cache_data;
++    if (pipeline_cache) {
++        if (pipeline_cache.Read(&cache_size, nullptr) != VK_SUCCESS) {
++            LOG_WARNING(Render_Vulkan, "Could not query driver pipeline cache size");
++            return false;
++        }
++#ifdef __ANDROID__
++        if (!Kodama::DriverCacheSizeAllowed(cache_size)) {
++            LOG_WARNING(Render_Vulkan, "Skipping driver cache snapshot of {} bytes (Android limit)",
++                        cache_size);
++            return false;
++        }
++#endif
++        cache_data.resize(cache_size);
++        if (cache_size != 0 &&
++            (pipeline_cache.Read(&cache_size, cache_data.data()) != VK_SUCCESS ||
++             cache_size > cache_data.size())) {
++            LOG_WARNING(Render_Vulkan, "Incomplete driver pipeline cache snapshot; keeping old file");
++            return false;
++        }
++#ifdef __ANDROID__
++        if (!Kodama::DriverCacheCompatible(std::span<const char>{cache_data.data(), cache_size},
++                                           device.GetVendorID(), device.GetDeviceID(),
++                                           device.GetPipelineCacheUUID())) {
++            LOG_WARNING(Render_Vulkan, "Invalid driver cache snapshot; keeping old file");
++            return false;
++        }
++#endif
++    }
++#ifdef __ANDROID__
++    else {
++        return false;
++    }
++#endif
+     // Written beside the cache and renamed over it: the emulator stopped mid-write left the cache
+     // empty, and every later boot failed to read it.
+     auto temporary = filename;
+@@ -3891,13 +3929,6 @@ bool PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& fi
+         file.write(VULKAN_CACHE_MAGIC_NUMBER.data(), VULKAN_CACHE_MAGIC_NUMBER.size())
+             .write(reinterpret_cast<const char*>(&cache_version), sizeof(cache_version));
+ 
+-        size_t cache_size = 0;
+-        std::vector<char> cache_data;
+-        if (pipeline_cache) {
+-            pipeline_cache.Read(&cache_size, nullptr);
+-            cache_data.resize(cache_size);
+-            pipeline_cache.Read(&cache_size, cache_data.data());
+-        }
+         Common::NoteShutdownProgress();
+         // In pieces: a cache of tens of thousands of pipelines is gigabytes, and a shutdown
+         // waiting on it is told the write still moves.
+@@ -3956,7 +3987,7 @@ vk::PipelineCache PipelineCache::LoadVulkanPipelineCache(const std::filesystem::
+         u32 cache_version;
+         // A file cut short (the emulator stopped while writing it) would throw from the reads
+         // below, and macOS's libc++ throws an ios_base::failure the handler doesn't match.
+-        if (static_cast<size_t>(end) < magic_number.size() + sizeof(cache_version)) {
++        if (end < 0 || static_cast<std::uintmax_t>(end) < magic_number.size() + sizeof(cache_version)) {
+             file.close();
+             LOG_ERROR(Common_Filesystem, "Truncated Vulkan driver pipeline cache file, deleting it");
+             Common::FS::RemoveFile(filename);
+@@ -3982,9 +4013,29 @@ vk::PipelineCache PipelineCache::LoadVulkanPipelineCache(const std::filesystem::
+         }
+ 
+         static constexpr size_t header_size = magic_number.size() + sizeof(cache_version);
+-        const size_t cache_size = static_cast<size_t>(end) - header_size;
++        const auto payload_size = static_cast<std::uintmax_t>(end) - header_size;
++#ifdef __ANDROID__
++        if (!Kodama::DriverCacheSizeAllowed(payload_size)) {
++            LOG_WARNING(Render_Vulkan, "Ignoring driver cache of {} bytes (Android limit)",
++                        payload_size);
++            return create_pipeline_cache(0, nullptr);
++        }
++#endif
++        if (payload_size > std::numeric_limits<size_t>::max() ||
++            payload_size > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
++            LOG_WARNING(Render_Vulkan, "Ignoring unrepresentable driver pipeline cache size");
++            return create_pipeline_cache(0, nullptr);
++        }
++        const size_t cache_size = static_cast<size_t>(payload_size);
+         std::vector<char> cache_data(cache_size);
+         file.read(cache_data.data(), cache_size);
++#ifdef __ANDROID__
++        if (!Kodama::DriverCacheCompatible(cache_data, device.GetVendorID(), device.GetDeviceID(),
++                                           device.GetPipelineCacheUUID())) {
++            LOG_WARNING(Render_Vulkan, "Ignoring incompatible Android driver pipeline cache");
++            return create_pipeline_cache(0, nullptr);
++        }
++#endif
+ 
+         LOG_INFO(Render_Vulkan,
+                  "Loaded Vulkan driver pipeline cache: {}", Common::FS::PathToUTF8String(filename));

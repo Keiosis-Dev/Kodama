@@ -3,16 +3,18 @@ on:
   workflow_dispatch:
     inputs:
       assemble_task:
-        description: Upstream Gradle assemble task (verify against upstream CI)
+        description: ARM64 experimental test variant
         default: assembleMainlineDebug
         required: true
-        type: string
+        type: choice
+        options:
+          - assembleMainlineDebug
 permissions:
   contents: read
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 340
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -22,16 +24,39 @@ jobs:
       - uses: android-actions/setup-android@v4.0.3
         with:
           packages: platform-tools
+      - name: Install pinned Android toolchain
+        run: |
+          set -o pipefail
+          sdkmanager 'ndk;28.2.13676358' 'cmake;3.31.5' 'platforms;android-36' 'build-tools;36.0.0' 2>&1 | tee nx2-toolchain.log
+          test -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++"
+          "$ANDROID_HOME/cmake/3.31.5/bin/cmake" --version
+          df -h /
       - name: Install shader tools
-        run: sudo apt-get update && sudo apt-get install -y glslang-tools && glslangValidator --version
+        run: sudo apt-get update && sudo apt-get install -y glslang-tools ninja-build && glslangValidator --version
+      - name: Verify all seven Kodama performance modules
+        run: bash tools/test_performance.sh
       - name: Test migration and APK verification
         run: |
           python3 engine-port/test_prepare_nx2.py
           python3 engine-port/test_build_nx2.py
+          python3 engine-port/test_nx2_signing.py
       - name: Stage pinned upstream
         run: |
           set -o pipefail
           python3 engine-port/prepare_nx2.py "$RUNNER_TEMP/kodama-nx2" 2>&1 | tee nx2-stage.log
+      - name: Capture exact engine source for integration review
+        run: |
+          python3 engine-port/test_capture_nx2_source.py
+          bash tools/export_nx2_source.sh --checkout "$RUNNER_TEMP/kodama-nx2"
+          sha256sum Kodama-NX2-upstream-source.zip > nx2-source.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kodama-NX2-upstream-source
+          path: |
+            Kodama-NX2-upstream-source.zip
+            nx2-source.sha256
+          if-no-files-found: error
+          retention-days: 7
       - name: Integrate Kodama appearance
         run: |
           python3 engine-port/kodama_ui_update.py --test
@@ -40,6 +65,29 @@ jobs:
         run: |
           python3 engine-port/kodama_performance_update.py --test
           python3 engine-port/kodama_performance_update.py --stage "$RUNNER_TEMP/kodama-nx2"
+      - name: Apply and test native Kodama renderer policies
+        run: |
+          python3 engine-port/tests/test_precision_patch.py "$RUNNER_TEMP/kodama-nx2"
+          python3 engine-port/patch_nx2_native.py "$RUNNER_TEMP/kodama-nx2"
+          g++ -std=c++20 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all -I "$RUNNER_TEMP/kodama-nx2/src" engine-port/tests/nx2_driver_cache_policy.cpp -o "$RUNNER_TEMP/nx2-cache-policy-test"
+          "$RUNNER_TEMP/nx2-cache-policy-test"
+          g++ -std=c++20 -Wall -Wextra -Werror -UNDEBUG -pthread -fsanitize=undefined -fno-sanitize-recover=all -I "$RUNNER_TEMP/kodama-nx2/src" engine-port/tests/nx2_precision_pacing.cpp -o "$RUNNER_TEMP/nx2-precision-pacing-test"
+          "$RUNNER_TEMP/nx2-precision-pacing-test"
+          g++ -std=c++20 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all -I "$RUNNER_TEMP/kodama-nx2/src" engine-port/tests/nx2_fps_choice.cpp -o "$RUNNER_TEMP/nx2-fps-choice-test"
+          "$RUNNER_TEMP/nx2-fps-choice-test"
+          g++ -std=c++20 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all -I "$RUNNER_TEMP/kodama-nx2/src" engine-port/tests/nx2_texture_memory.cpp -o "$RUNNER_TEMP/nx2-texture-memory-test"
+          "$RUNNER_TEMP/nx2-texture-memory-test"
+          python3 engine-port/patch_driver_launch.py "$RUNNER_TEMP/kodama-nx2"
+          g++ -std=c++20 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all -I "$RUNNER_TEMP/kodama-nx2/src/android/app/src/main" engine-port/tests/nx2_driver_launch.cpp -o "$RUNNER_TEMP/nx2-driver-launch-test"
+          "$RUNNER_TEMP/nx2-driver-launch-test"
+          python3 engine-port/patch_worker_drain.py "$RUNNER_TEMP/kodama-nx2"
+          g++ -std=c++20 -Wall -Wextra -Werror -UNDEBUG -pthread -fsanitize=undefined -fno-sanitize-recover=all -I "$RUNNER_TEMP/kodama-nx2/src" engine-port/tests/nx2_worker_drain.cpp -o "$RUNNER_TEMP/nx2-worker-drain-test"
+          timeout 30s "$RUNNER_TEMP/nx2-worker-drain-test"
+          python3 engine-port/patch_thermal_boost.py "$RUNNER_TEMP/kodama-nx2"
+          g++ -std=c++20 -Wall -Wextra -Werror -UNDEBUG -pthread -fsanitize=undefined -fno-sanitize-recover=all -I "$RUNNER_TEMP/kodama-nx2/src" engine-port/tests/nx2_thermal_boost.cpp -o "$RUNNER_TEMP/nx2-thermal-boost-test"
+          timeout 30s "$RUNNER_TEMP/nx2-thermal-boost-test"
+          g++ -std=c++20 -Wall -Wextra -Werror -UNDEBUG -pthread -fsanitize=undefined -fno-sanitize-recover=all -I "$RUNNER_TEMP/kodama-nx2/src" engine-port/tests/nx2_adaptive_boost.cpp -o "$RUNNER_TEMP/nx2-adaptive-boost-test"
+          timeout 30s "$RUNNER_TEMP/nx2-adaptive-boost-test"
       - name: Preserve source modifications
         run: |
           git -C "$RUNNER_TEMP/kodama-nx2" add -N -- .
@@ -52,29 +100,25 @@ jobs:
           KODAMA_DEBUG_KEYSTORE_B64: ${{ secrets.KODAMA_DEBUG_KEYSTORE_B64 }}
         run: |
           set -o pipefail
-          bash tools/prepare_ci_signing.sh
-          if [[ -n "$KODAMA_DEBUG_KEYSTORE_B64" ]]; then
-            fingerprint=$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
-            test "${#fingerprint}" -eq 64
-            echo "KODAMA_EXPECTED_CERT_SHA256=$fingerprint" >> "$GITHUB_ENV"
-          fi
+          bash tools/prepare_nx2_signing.sh "$RUNNER_TEMP/kodama-nx2/src/android/app"
       - name: Prepare SDL and check Kotlin
         run: |
           cd "$RUNNER_TEMP/kodama-nx2/src/android"
-          bash ./gradlew --no-daemon ":app:configureCMakeDebug[arm64-v8a]"
+          set -o pipefail
+          bash ./gradlew --no-daemon --stacktrace ":app:configureCMakeDebug[arm64-v8a]" 2>&1 | tee "$GITHUB_WORKSPACE/nx2-configure.log"
           test -f ../../externals/generated/sdl/java/org/libsdl/app/SDL.java
-          bash ./gradlew --no-daemon :app:compileMainlineDebugKotlin
+          bash ./gradlew --no-daemon --stacktrace :app:compileMainlineDebugKotlin 2>&1 | tee "$GITHUB_WORKSPACE/nx2-kotlin.log"
       - name: Compile Kodama Android interface first
         run: |
           cd "$RUNNER_TEMP/kodama-nx2/src/android"
-          bash ./gradlew --no-daemon :app:compileMainlineDebugJavaWithJavac
+          set -o pipefail
+          bash ./gradlew --no-daemon --stacktrace :app:compileMainlineDebugJavaWithJavac 2>&1 | tee "$GITHUB_WORKSPACE/nx2-java.log"
       - name: Attempt native upstream Android build
         env:
           ASSEMBLE_TASK: ${{ inputs.assemble_task }}
         run: |
           set -o pipefail
-          sdkmanager 'build-tools;35.0.0'
-          tools="$ANDROID_HOME/build-tools/35.0.0"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
           python3 engine-port/build_nx2.py "$RUNNER_TEMP/kodama-nx2" "$GITHUB_WORKSPACE/nx2-output" --task "$ASSEMBLE_TASK" --aapt "$tools/aapt" --apksigner "$tools/apksigner" --zipalign "$tools/zipalign" 2>&1 | tee nx2-build.log
       - name: Preserve build evidence
         if: always()
@@ -82,7 +126,11 @@ jobs:
         with:
           name: Kodama-NX2-build-evidence
           path: |
+            nx2-toolchain.log
             nx2-stage.log
+            nx2-configure.log
+            nx2-kotlin.log
+            nx2-java.log
             nx2-build.log
             nx2-revision.txt
             nx2-submodules.txt
@@ -91,6 +139,16 @@ jobs:
       - name: Upload experimental APK if validated
         uses: actions/upload-artifact@v4
         with:
-          name: Kodama-NX2-experimental-${{ github.run_id }}-${{ github.run_attempt }}
+          name: Kodama-v098-NX2-experimental-${{ github.run_id }}-${{ github.run_attempt }}
           path: nx2-output/
           if-no-files-found: error
+      - name: APK milestone summary
+        if: always()
+        run: |
+          echo '## Kodama v0.98 experimental APK' >> "$GITHUB_STEP_SUMMARY"
+          if [[ -s nx2-output/Kodama-NX2-experimental.apk && -s nx2-output/BUILD_INFO.json ]]; then
+            echo 'APK generated and locally validated by CI. Device installation and gameplay remain unverified.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Download the Kodama-v098-NX2-experimental artifact from this run.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'No validated APK. Inspect the failed step and Kodama-NX2-build-evidence.' >> "$GITHUB_STEP_SUMMARY"
+          fi

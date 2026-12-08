@@ -1,0 +1,16 @@
+=== g++ ===
+g++ (Debian 14.2.0-19) 14.2.0
+All memory policy checks passed
+=== clang++ ===
+clang version 17.0.0 (https://github.com/swiftlang/llvm-project.git 10999b6d034fe318f3d56c83bddb6572593a8bb0)
+All memory policy checks passed
+=== Clang address/undefined behavior sanitizers ===
+All memory policy checks passed
+Internal ctest changing into directory: /tmp/kodama-memory-build
+Test project /tmp/kodama-memory-build
+    Start 1: memory_test
+1/1 Test #1: memory_test ......................   Passed    0.00 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =   0.01 sec

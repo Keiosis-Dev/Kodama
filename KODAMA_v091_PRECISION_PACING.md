@@ -1,0 +1,9 @@
+# Kodama v0.91 — Preserve precision frame pacing
+
+Supersedes the experimental Android-only blocking deadline waits in v0.90. Smooth frame delivery takes priority over speculative CPU savings. Keep the pinned upstream scheduler and presentation manager's short sleep followed by a final one-millisecond yield tail; retain the existing FramePacer, guest timing, generated-frame policy, resolution and FPS settings unchanged. This restores upstream behavior, not a guarantee of zero jitter.
+
+The native patcher now applies only the v0.89 cache patch. It guards the three upstream timing files against unexpected changes. On an existing staging checkout it may reverse the retired v0.90 patch only if the modified files match the exact reviewed hashes and there are no staged timing changes. Otherwise it refuses to overwrite. The old patch and test are retained for historical compatibility/rollback, not applied in new builds. All earlier repository files remain cumulative.
+
+Host validation: GCC and Clang C++20 with UBSan, each 3,650 deterministic upstream frame-schedule checks (30/60/90/120 FPS, 1–4 presents, recovery and rate changes); both cache policy tests pass. Disposable git fixture checks clean staging, repeat application, exact v0.90 rollback, rejection of independent or staged edits, and rejection of an unexpected revision. CI runs these checks before compiling the experimental Android APK. Host schedule tests do not measure Android timer jitter or actual FPS.
+
+Next milestone: build the APK and establish a baseline on a real device before introducing more timing changes. Compare same-game p95/p99 frame intervals, missed frame deadlines, sustained FPS, temperatures and input response with the same settings and driver. Preserve original precision waits until evidence supports an alternative. Full Android compilation and hardware testing are pending. No claim of improved measured performance.

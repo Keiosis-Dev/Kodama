@@ -1,0 +1,11 @@
+# Kodama v0.90 — Android Vulkan deadline waits
+
+Based on the supplied Eden NX2 v1.0.0 source, pinned revision `54f8579b5fec8a6040b4eae9430fbce941b2a015`.
+
+The Android branches of `Scheduler::Wait` (only speed-limited frame pacing) and `PresentManager::WaitUntil` (HostVsync start) now use a blocking steady-clock sleep until the existing deadline rather than repeatedly calling `std::this_thread::yield` near that deadline. Already-due deadlines return immediately. The existing FramePacer, generated-frame counts, guest clocks, speed limits, GPU semaphore waits, swapchain scheduling and desktop wait behavior are unchanged. No new workers or frame skipping. Trace fields remain available; on Android the requested sleep covers the whole remaining interval rather than just the pre-yield interval.
+
+This is an experimental default for Android, not a measured S26 Ultra tuning result. Blocking waits may overshoot more than the former yield tail and could increase frame-time jitter or input latency. Compare v0.89 and v0.90 on the same games, graphics settings, driver and device thermal state; record median and p95/p99 frame times, CPU utilization, FPS and temperature. Revert `nx2-v090-frame-wait.patch` in the staged engine (and omit it from the patch list for future builds) if jitter regresses. No claim of measured FPS or energy improvements.
+
+Both native patches are applied after staging by the guarded pinned-revision patcher. It checks all pending patches together, and skips a patch only if reverse-check succeeds. The workflow compiles both focused host tests before the Android build. The v0.89 cache patch and prior cumulative files remain intact.
+
+Verified against the supplied archive: combined apply and reverse checks; GCC and Clang C++20/UBSan tests, 3,620 deadline and pacing checks per compiler (30/60/90/120 FPS, 1–4 presents per game frame, already-due deadlines and a real blocking wait), plus the prior cache tests. Synthetic deadline checks do not emulate Android timer behavior. Full native renderer compilation, APK build and physical device tests remain pending. The source export lacks configured Android dependencies. Preserve GPL notices and provide corresponding source when distributing binaries.

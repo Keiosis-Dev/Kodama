@@ -13,6 +13,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - run: sudo apt-get update && sudo apt-get install -y libvulkan-dev mesa-vulkan-drivers spirv-tools
+      - name: Verify all seven Kodama performance modules
+        run: bash tools/test_performance.sh
       - run: bash test_host.sh
       - run: python3 tools/test_check_apk.py
       - run: python3 tools/test_badging.py

@@ -1,0 +1,354 @@
+diff --git a/src/video_core/CMakeLists.txt b/src/video_core/CMakeLists.txt
+index ef33348..abc0736 100644
+--- a/src/video_core/CMakeLists.txt
++++ b/src/video_core/CMakeLists.txt
+@@ -700,7 +700,7 @@ if (ARCHITECTURE_x86_64 OR ARCHITECTURE_arm64)
+ endif()
+ 
+ if (ANDROID AND ARCHITECTURE_arm64)
+-    target_link_libraries(video_core PRIVATE adrenotools)
++    target_link_libraries(video_core PRIVATE adrenotools ${CMAKE_DL_LIBS})
+ endif()
+ 
+ if (ANDROID)
+diff --git a/src/video_core/renderer_vulkan/kodama_memory_boost.h b/src/video_core/renderer_vulkan/kodama_memory_boost.h
+new file mode 100644
+index 0000000..2782d3b
+--- /dev/null
++++ b/src/video_core/renderer_vulkan/kodama_memory_boost.h
+@@ -0,0 +1,90 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <charconv>
++#include <chrono>
++#include <cstdint>
++#include <istream>
++#include <optional>
++#include <string>
++#include <string_view>
++
++namespace Vulkan::Kodama {
++struct HostMemorySample {
++    std::uint64_t available_kib, swap_total_kib, swap_free_kib;
++};
++
++// Read only these three Linux meminfo fields, with explicit KiB units and
++// checked conversion. Missing, duplicate or malformed fields are not healthy.
++inline std::optional<HostMemorySample> ParseHostMemory(std::istream& input) {
++    std::optional<std::uint64_t> available, total, free;
++    std::string line;
++    while (std::getline(input, line)) {
++        std::string_view v{line};
++        const auto colon = v.find(':');
++        if (colon == v.npos) continue;
++        const auto key = v.substr(0, colon);
++        auto* field = key == "MemAvailable" ? &available : key == "SwapTotal" ? &total :
++                      key == "SwapFree" ? &free : nullptr;
++        if (!field) continue;
++        if (*field) return std::nullopt;
++        v.remove_prefix(colon + 1);
++        auto trim = [](std::string_view& s) {
++            const auto first = s.find_first_not_of(" \t\r");
++            if (first == s.npos) s = {};
++            else s.remove_prefix(first);
++        };
++        trim(v);
++        if (v.empty()) return std::nullopt;
++        std::uint64_t value{};
++        const auto [end, ec] = std::from_chars(v.data(), v.data()+v.size(), value);
++        if (ec != std::errc{} || end == v.data()) return std::nullopt;
++        v.remove_prefix(static_cast<std::size_t>(end-v.data()));
++        if (v.empty() || (v.front() != ' ' && v.front() != '\t')) return std::nullopt;
++        trim(v);
++        if (v.substr(0,2) != "kB") return std::nullopt;
++        v.remove_prefix(2); trim(v);
++        if (!v.empty()) return std::nullopt;
++        *field = value;
++    }
++    if (input.bad() || !input.eof() || !available || !total || !free || *free > *total)
++        return std::nullopt;
++    return HostMemorySample{*available, *total, *free};
++}
++
++class MemoryBoostGate {
++public:
++    using Clock = std::chrono::steady_clock;
++    static constexpr std::uint64_t LowKiB = 768 * 1024;
++    static constexpr std::uint64_t RecoveryKiB = 1280 * 1024;
++    bool Observe(std::optional<HostMemorySample> sample, Clock::time_point now) {
++        const bool valid = sample && sample->swap_free_kib <= sample->swap_total_kib;
++        const bool pressure = !valid || sample->available_kib < LowKiB ||
++            (sample->available_kib < RecoveryKiB && sample->swap_total_kib != 0 &&
++             sample->swap_free_kib < sample->swap_total_kib / 2);
++        if (pressure) {
++            blocked = true;
++            recovered_since.reset();
++        } else if (blocked) {
++            if (sample->available_kib < RecoveryKiB) {
++                recovered_since.reset();
++            } else {
++                if (!recovered_since || !last_sample || now <= *last_sample ||
++                    now - *last_sample > std::chrono::seconds{4}) recovered_since = now;
++                if (now - *recovered_since >= std::chrono::seconds{10}) {
++                    blocked = false;
++                    recovered_since.reset();
++                }
++            }
++        }
++        last_sample = now;
++        return !blocked;
++    }
++    void Idle() {
++        recovered_since.reset();
++        last_sample.reset();
++    }
++private:
++    bool blocked = false;
++    std::optional<Clock::time_point> recovered_since, last_sample;
++};
++} // namespace Vulkan::Kodama
+diff --git a/src/video_core/renderer_vulkan/kodama_thermal_boost.h b/src/video_core/renderer_vulkan/kodama_thermal_boost.h
+new file mode 100644
+index 0000000..a62354b
+--- /dev/null
++++ b/src/video_core/renderer_vulkan/kodama_thermal_boost.h
+@@ -0,0 +1,103 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <algorithm>
++#include <chrono>
++#include <condition_variable>
++#include <mutex>
++#include <optional>
++#include <stop_token>
++#include "video_core/renderer_vulkan/kodama_memory_boost.h"
++
++namespace Vulkan::Kodama {
++using Clock = std::chrono::steady_clock;
++
++// Android thermal status: NONE=0, LIGHT=1, MODERATE=2, SEVERE=3.
++// Unknown and future values fail closed for optional boost only.
++class ThermalBoostGate {
++public:
++    bool Observe(int status, Clock::time_point now) {
++        if (status < 0 || status >= 3) {
++            blocked = true;
++            cool_since.reset();
++        } else if (blocked) {
++            if (status > 1) {
++                cool_since.reset();
++            } else {
++                if (!cool_since || !last_sample || now < *last_sample ||
++                    now - *last_sample > std::chrono::seconds{4}) {
++                    cool_since = now;
++                }
++                if (now - *cool_since >= std::chrono::seconds{10}) {
++                    blocked = false;
++                    cool_since.reset();
++                }
++            }
++        }
++        last_sample = now;
++        return !blocked;
++    }
++    void Idle() {
++        cool_since.reset();
++        last_sample.reset();
++    }
++private:
++    bool blocked = false;
++    std::optional<Clock::time_point> cool_since;
++    std::optional<Clock::time_point> last_sample;
++};
++
++// Reuse the existing optional boost thread. No thermal polling while idle,
++// no GPU clock request on every queue submission, no guest pacing changes.
++template <typename ReadStatus, typename SetBoost, typename ReadMemory>
++void RunTurboWorker(std::stop_token stop, std::mutex& mutex,
++                    std::condition_variable_any& cv, const Clock::time_point& last_submit,
++                    ReadStatus read_status, SetBoost set_boost, ReadMemory read_memory,
++                    Clock::duration idle_grace = std::chrono::seconds{1},
++                    Clock::duration sample_interval = std::chrono::seconds{2}) {
++    ThermalBoostGate gate;
++    MemoryBoostGate memory_gate;
++    bool boosted = false;
++    auto next_sample = Clock::time_point::min();
++    std::unique_lock lock{mutex};
++    const auto active = [&] {
++        return last_submit != Clock::time_point{} && Clock::now() - last_submit < idle_grace;
++    };
++    const auto change = [&](bool value) {
++        if (boosted != value) {
++            lock.unlock();
++            set_boost(value);
++            lock.lock();
++            boosted = value;
++        }
++    };
++    while (!stop.stop_requested()) {
++        if (!active()) {
++            change(false);
++            gate.Idle();
++            memory_gate.Idle();
++            next_sample = Clock::time_point::min();
++            cv.wait(lock, stop, active);
++            continue;
++        }
++        if (Clock::now() >= next_sample) {
++            lock.unlock();
++            const int status = read_status();
++            const auto memory = read_memory();
++            lock.lock();
++            const auto now = Clock::now();
++            const bool thermal_allowed = gate.Observe(status, now);
++            const bool memory_allowed = memory_gate.Observe(memory, now);
++            const bool allowed = thermal_allowed && memory_allowed;
++            next_sample = now + sample_interval;
++            if (stop.stop_requested()) break;
++            if (!active()) continue;
++            change(allowed);
++        }
++        // A fresh submission extends the idle deadline. Do not wake for each
++        // notification while active; re-evaluate on the next scheduled deadline.
++        cv.wait_until(lock, stop, std::min(last_submit + idle_grace, next_sample),
++                      [&] { return stop.stop_requested(); });
++    }
++    change(false);
++}
++} // namespace Vulkan::Kodama
+diff --git a/src/video_core/renderer_vulkan/vk_turbo_mode.cpp b/src/video_core/renderer_vulkan/vk_turbo_mode.cpp
+index 8bd6836..7ddca3d 100644
+--- a/src/video_core/renderer_vulkan/vk_turbo_mode.cpp
++++ b/src/video_core/renderer_vulkan/vk_turbo_mode.cpp
+@@ -5,6 +5,10 @@
+ 
+ #if defined(__ANDROID__) && defined(ARCHITECTURE_arm64)
+ #include <adrenotools/driver.h>
++#include <android/thermal.h>
++#include <dlfcn.h>
++#include <fstream>
++#include "video_core/renderer_vulkan/kodama_thermal_boost.h"
+ #endif
+ 
+ #include "common/literals.h"
+@@ -18,15 +22,50 @@ namespace Vulkan {
+ 
+ using namespace Common::Literals;
+ 
++#if defined(__ANDROID__) && defined(ARCHITECTURE_arm64)
++namespace {
++// Resolve API 30 symbols at runtime so older Android builds still load.
++class AndroidThermalReader {
++public:
++    AndroidThermalReader() {
++        library = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
++        if (!library) return;
++        const auto acquire = reinterpret_cast<AThermalManager* (*)()>(
++            dlsym(library, "AThermal_acquireManager"));
++        release = reinterpret_cast<void (*)(AThermalManager*)>(
++            dlsym(library, "AThermal_releaseManager"));
++        read = reinterpret_cast<AThermalStatus (*)(AThermalManager*)>(
++            dlsym(library, "AThermal_getCurrentThermalStatus"));
++        if (acquire && release && read) manager = acquire();
++    }
++    ~AndroidThermalReader() {
++        if (manager) release(manager);
++        if (library) dlclose(library);
++    }
++    AndroidThermalReader(const AndroidThermalReader&) = delete;
++    AndroidThermalReader& operator=(const AndroidThermalReader&) = delete;
++    explicit operator bool() const { return manager != nullptr; }
++    int Status() const { return manager ? static_cast<int>(read(manager)) : -1; }
++private:
++    void* library{};
++    AThermalManager* manager{};
++    void (*release)(AThermalManager*){};
++    AThermalStatus (*read)(AThermalManager*){};
++};
++} // namespace
++#endif
++
+ TurboMode::TurboMode(const vk::Instance& instance, const vk::InstanceDispatch& dld)
+ #ifndef __ANDROID__
+     : m_device{CreateDevice(instance, dld, VK_NULL_HANDLE)}, m_allocator{m_device}
+ #endif
+ {
++#ifndef __ANDROID__
+     {
+         std::scoped_lock lk{m_submission_lock};
+         m_submission_time = std::chrono::steady_clock::now();
+     }
++#endif
+     m_thread = std::jthread([&](auto stop_token) { Run(stop_token); });
+ }
+ 
+@@ -34,12 +73,33 @@ TurboMode::~TurboMode() = default;
+ 
+ void TurboMode::QueueSubmitted() {
+     std::scoped_lock lk{m_submission_lock};
+-    m_submission_time = std::chrono::steady_clock::now();
++    const auto now = std::chrono::steady_clock::now();
++#ifdef __ANDROID__
++    const bool notify = m_submission_time == std::chrono::steady_clock::time_point{} ||
++                        now - m_submission_time >= std::chrono::seconds{1};
++    m_submission_time = now;
++    if (notify) m_submission_cv.notify_one();
++#else
++    m_submission_time = now;
+     m_submission_cv.notify_one();
++#endif
+ }
+ 
+ void TurboMode::Run(std::stop_token stop_token) {
+-#ifndef __ANDROID__
++#ifdef __ANDROID__
++#ifdef ARCHITECTURE_arm64
++    AndroidThermalReader thermal;
++    if (thermal) {
++        Kodama::RunTurboWorker(stop_token, m_submission_lock, m_submission_cv,
++                              m_submission_time, [&] { return thermal.Status(); },
++                              [](bool enabled) { adrenotools_set_turbo(enabled); },
++                              [] {
++                                  std::ifstream meminfo{"/proc/meminfo"};
++                                  return Kodama::ParseHostMemory(meminfo);
++                              });
++    }
++#endif
++#else
+     auto& dld = m_device.GetLogical();
+ 
+     // Allocate buffer. 2MiB should be sufficient.
+@@ -150,14 +210,8 @@ void TurboMode::Run(std::stop_token stop_token) {
+     // Create a single command buffer.
+     auto cmdbufs = command_pool.Allocate(1, VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+     auto cmdbuf = vk::CommandBuffer{cmdbufs[0], m_device.GetDispatchLoader()};
+-#endif
+ 
+     while (!stop_token.stop_requested()) {
+-#ifdef __ANDROID__
+-#ifdef ARCHITECTURE_arm64
+-        adrenotools_set_turbo(true);
+-#endif
+-#else
+         // Reset the fence.
+         fence.Reset();
+ 
+@@ -223,7 +277,6 @@ void TurboMode::Run(std::stop_token stop_token) {
+ 
+         // Wait for completion.
+         fence.Wait();
+-#endif
+         // Wait for the next graphics queue submission if necessary.
+         std::unique_lock lk{m_submission_lock};
+         m_submission_cv.wait(lk, stop_token, [this] {
+@@ -231,9 +284,7 @@ void TurboMode::Run(std::stop_token stop_token) {
+                    std::chrono::milliseconds{100};
+         });
+     }
+-#if defined(__ANDROID__) && defined(ARCHITECTURE_arm64)
+-    adrenotools_set_turbo(false);
+-#endif
++#endif // __ANDROID__
+ }
+ 
+ } // namespace Vulkan

@@ -1,6 +1,6 @@
 import pathlib, tempfile, unittest, zipfile, struct
-from build_nx2 import find_project,validate_zip,validate_badging
-from prepare_nx2 import APP_ID
+from build_nx2 import find_project,validate_zip,validate_badging,validate_revision
+from prepare_nx2 import APP_ID,COMMIT
 class BuildTest(unittest.TestCase):
     def test_project(self):
         with tempfile.TemporaryDirectory() as d:
@@ -9,7 +9,7 @@ class BuildTest(unittest.TestCase):
             self.assertEqual(find_project(root),(project,app))
             (project/'gradlew').unlink()
             with self.assertRaises(ValueError): find_project(root)
-    def make_apk(self,path,lib='lib/arm64-v8a/libengine.so',machine=183,alignment=16384,offset=0):
+    def make_apk(self,path,lib='lib/arm64-v8a/libeden-android.so',machine=183,alignment=16384,offset=0):
         elf=bytearray(120); elf[:6]=b'\x7fELF\x02\x01'; struct.pack_into('<H',elf,18,machine); struct.pack_into('<Q',elf,32,64); struct.pack_into('<HH',elf,54,56,1); struct.pack_into('<IIQQQQQQ',elf,64,1,5,offset,0,0,120-offset,120,alignment)
         with zipfile.ZipFile(path,'w') as z:
             z.writestr('AndroidManifest.xml',b'\x03\x00\x08\x00'); z.writestr('classes.dex',b'dex\n'); z.writestr(lib,elf)
@@ -20,6 +20,17 @@ class BuildTest(unittest.TestCase):
             with self.assertRaises(ValueError): validate_zip(p)
             self.make_apk(p,'lib/arm64-v8a/libtwinswitch.so')
             with self.assertRaises(ValueError): validate_zip(p)
+    def test_wrong_engine(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/'test.apk'; self.make_apk(p,lib='lib/arm64-v8a/libother.so')
+            with self.assertRaises(ValueError): validate_zip(p)
+    def test_revision(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/'notice'
+            with self.assertRaises(ValueError): validate_revision(COMMIT,p)
+            p.touch(); validate_revision(COMMIT,p)
+            for rev in (COMMIT[:12], COMMIT[:-1]+'0', 'wrong'):
+                with self.assertRaises(ValueError): validate_revision(rev,p)
     def test_alignment(self):
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d)/'test.apk'

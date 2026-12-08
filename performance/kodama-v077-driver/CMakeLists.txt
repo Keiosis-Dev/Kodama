@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(kodama_driver_policy LANGUAGES CXX)
+enable_testing()
+add_executable(driver_test tests/driver_test.cpp)
+target_include_directories(driver_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(driver_test PRIVATE cxx_std_17)
+add_test(NAME driver_policy COMMAND driver_test)

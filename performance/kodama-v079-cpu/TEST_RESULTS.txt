@@ -1,0 +1,14 @@
+g++ -O2 warnings-as-errors
+12043 checks passed
+clang++ -O2 warnings-as-errors
+12043 checks passed
+Clang ASan + UBSan
+12043 checks passed
+Internal ctest changing into directory: /tmp/kodama-cpu-build
+Test project /tmp/kodama-cpu-build
+    Start 1: kodama_cpu_test
+1/1 Test #1: kodama_cpu_test ..................   Passed    0.03 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =   0.03 sec

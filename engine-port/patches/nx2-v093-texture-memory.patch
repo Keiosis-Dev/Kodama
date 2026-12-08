@@ -1,0 +1,90 @@
+diff --git a/src/video_core/texture_cache/kodama_texture_memory.h b/src/video_core/texture_cache/kodama_texture_memory.h
+new file mode 100644
+index 0000000..da9bdcc
+--- /dev/null
++++ b/src/video_core/texture_cache/kodama_texture_memory.h
+@@ -0,0 +1,35 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <cstddef>
++#include <cstdint>
++#include "common/scratch_buffer.h"
++
++namespace VideoCommon::KodamaTextureMemory {
++
++// A small or unavailable device-local memory report must not wrap into a huge budget.
++template <typename T>
++[[nodiscard]] constexpr T SubtractFloor(T available, T reserve) noexcept {
++    return available > reserve ? available - reserve : T{0};
++}
++
++// Round only growth of reusable upload scratch to 1 MiB buckets. Do not round above
++// the existing per-frame release threshold, or change large transient allocations.
++[[nodiscard]] constexpr std::size_t UploadCapacity(std::size_t requested,
++                                                    std::size_t retention_limit) noexcept {
++    constexpr std::size_t quantum = 1U << 20;
++    if (requested == 0 || requested > retention_limit) return requested;
++    const auto remainder = requested % quantum;
++    const auto extra = remainder == 0 ? 0 : quantum - remainder;
++    return extra <= retention_limit - requested ? requested + extra : requested;
++}
++
++template <typename T>
++void ResizeUploadScratch(Common::ScratchBuffer<T>& scratch, std::size_t requested,
++                         std::size_t retention_limit) {
++    if (requested > scratch.capacity()) {
++        scratch.resize_destructive(UploadCapacity(requested, retention_limit));
++    }
++    // Preserve the exact logical length expected by the texture copy/convert code.
++    scratch.resize_destructive(requested);
++}
++} // namespace VideoCommon::KodamaTextureMemory
+diff --git a/src/video_core/texture_cache/texture_cache.h b/src/video_core/texture_cache/texture_cache.h
+index ddc3354..d2e6c16 100644
+--- a/src/video_core/texture_cache/texture_cache.h
++++ b/src/video_core/texture_cache/texture_cache.h
+@@ -44,6 +44,7 @@
+ #include "video_core/texture_cache/conversion.h"
+ #include "video_core/texture_cache/eviction_age.h"
+ #include "video_core/texture_cache/host_memory_limit.h"
++#include "video_core/texture_cache/kodama_texture_memory.h"
+ #include "video_core/texture_cache/host_mip_limits.h"
+ #include "video_core/texture_cache/image_view_base.h"
+ #include "video_core/texture_cache/samples_helper.h"
+@@ -1430,8 +1431,10 @@ void TextureCache<P>::TickFrame() {
+         if (!native_thresholds_applied && gpu_memory != nullptr && gpu_memory->UsesNativeTiling()) {
+             native_thresholds_applied = true;
+             const u64 device_local = runtime.GetDeviceLocalMemory();
+-            critical_memory = (std::max)(critical_memory, device_local - 256_MiB);
+-            expected_memory = (std::max)(expected_memory, device_local - 1280_MiB);
++            critical_memory = (std::max)(critical_memory,
++                                         KodamaTextureMemory::SubtractFloor(device_local, u64{256_MiB}));
++            expected_memory = (std::max)(expected_memory,
++                                         KodamaTextureMemory::SubtractFloor(device_local, u64{1280_MiB}));
+             ApplyThresholdOverrides();
+             native_critical_memory = critical_memory;
+             native_expected_memory = expected_memory;
+@@ -4247,7 +4250,11 @@ void TextureCache<P>::UploadImageContents(Image& image, StagingBuffer& staging)
+     if (const u8* direct = gpu_memory->GetSpan(gpu_addr, image.guest_size_bytes)) {
+         swizzle_data = {direct, image.guest_size_bytes};
+     } else {
++#ifdef __ANDROID__
++        KodamaTextureMemory::ResizeUploadScratch(swizzle_data_buffer, image.guest_size_bytes, LargeScratchCapacity);
++#else
+         swizzle_data_buffer.resize_destructive(image.guest_size_bytes);
++#endif
+         gpu_memory->ReadBlockUnsafe(gpu_addr, swizzle_data_buffer.data(), image.guest_size_bytes);
+         swizzle_data = {swizzle_data_buffer.data(), swizzle_data_buffer.size()};
+     }
+@@ -4260,7 +4267,11 @@ void TextureCache<P>::UploadImageContents(Image& image, StagingBuffer& staging)
+         }
+     };
+     if (True(image.flags & ImageFlagBits::Converted)) {
++#ifdef __ANDROID__
++        KodamaTextureMemory::ResizeUploadScratch(unswizzle_data_buffer, image.unswizzled_size_bytes, LargeScratchCapacity);
++#else
+         unswizzle_data_buffer.resize_destructive(image.unswizzled_size_bytes);
++#endif
+         auto copies = UnswizzleImage(*gpu_memory, gpu_addr, image.info, swizzle_data,
+                                     unswizzle_data_buffer, &unswizzle_worker);
+         ConvertImage(unswizzle_data_buffer, image.info, mapped_span, copies);

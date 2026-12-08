@@ -16,18 +16,23 @@ inline bool loadNso(const std::vector<uint8_t>& f,Core& out,std::string& error){
  if(f.size()<0x100||get(0)!=0x304f534e||get(4)!=0)return fail("Invalid NSO0 header");
  auto flags=get(0xc);if(flags&~7ULL)return fail("Unsupported NSO flags (hash verification not implemented)");
  const uint64_t base=0x1000,limit=out.memory.size()-Core::stackSize;
- Core next(out.memory.size());uint64_t end=0,fileEnd=0x100;
+ uint64_t end=0,fileEnd=0x100;
  for(unsigned i=0;i<3;i++){
   auto off=get(0x10+i*0x10),addr=get(0x14+i*0x10),len=get(0x18+i*0x10),packed=get(0x60+i*4);
   if((addr&3)||addr<end||addr>limit-base||len>limit-base-addr||off<fileEnd||off>f.size()||packed>f.size()-off)return fail("Invalid NSO segment bounds");
   if(i==0&&(addr!=0||len<4))return fail("Invalid NSO text segment");
+  if(!(flags&(1u<<i))&&packed!=len)return fail("Invalid NSO raw segment size");
+  end=addr+len;fileEnd=off+packed;
+ }
+ if(get(0x3c)>limit-base-end)return fail("NSO BSS exceeds guest memory");
+ Core next(out.memory.size());
+ for(unsigned i=0;i<3;i++){
+  auto off=get(0x10+i*0x10),addr=get(0x14+i*0x10),len=get(0x18+i*0x10),packed=get(0x60+i*4);
   if(len&&!next.mapRegion(base+addr,len,i==0?Core::Read|Core::Execute:i==1?Core::Read:Core::Read|Core::Write))return fail("Invalid NSO memory map");
   auto dst=next.memory.data()+base+addr;
   if(flags&(1u<<i)){if(!decodeNsoBlock(f.data()+off,packed,dst,len))return fail("Invalid NSO compressed block");}
   else {if(packed!=len)return fail("Invalid NSO raw segment size");for(uint64_t j=0;j<len;j++)dst[j]=f[off+j];}
-  end=addr+len;fileEnd=off+packed;
  }
- if(get(0x3c)>limit-base-end)return fail("NSO BSS exceeds guest memory");
  if(get(0x3c)&&!next.mapRegion(base+end,get(0x3c),Core::Read|Core::Write))return fail("Invalid NSO BSS map");
  if(!next.mapStack())return fail("Invalid NSO stack");
  next.pc=base;next.horizonTestMode=true;out=std::move(next);error.clear();return true;

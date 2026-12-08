@@ -1,0 +1,183 @@
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/IntSetting.kt b/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/IntSetting.kt
+index 1075f85..67bdbf1 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/IntSetting.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/IntSetting.kt
+@@ -18,6 +18,7 @@ enum class IntSetting(override val key: String) : AbstractIntSetting {
+     RENDERER_ASTC_DECODE_METHOD("accelerate_astc"),
+     RENDERER_ACCURACY("gpu_accuracy"),
+     RENDERER_RESOLUTION("resolution_setup"),
++    KODAMA_FPS_CHOICE("kodama_fps_choice"),
+     RENDERER_FRAME_GEN_MULTIPLIER("frame_gen_multiplier"),
+     RENDERER_FRAME_GEN_TARGET_RATE("frame_gen_target_rate"),
+     RENDERER_FRAME_GEN_QUEUE_TARGET("frame_gen_queue_target"),
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/view/SettingsItem.kt b/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/view/SettingsItem.kt
+index e0f538a..6de87bb 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/view/SettingsItem.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/model/view/SettingsItem.kt
+@@ -165,6 +165,15 @@ abstract class SettingsItem(
+         // List of all general
+         val settingsItems = HashMap<String, SettingsItem>().apply {
+             put(StringInputSetting(StringSetting.DEVICE_NAME, titleId = R.string.device_name))
++            put(
++                SingleChoiceSetting(
++                    IntSetting.KODAMA_FPS_CHOICE,
++                    titleId = R.string.kodama_fps_title,
++                    descriptionId = R.string.kodama_fps_description,
++                    choicesId = R.array.kodamaFpsChoices,
++                    valuesId = R.array.kodamaFpsValues
++                )
++            )
+             put(
+                 StringInputSetting(
+                     StringSetting.PROGRAM_ARGS,
+diff --git a/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/ui/SettingsFragmentPresenter.kt b/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/ui/SettingsFragmentPresenter.kt
+index c568bc2..016e604 100644
+--- a/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/ui/SettingsFragmentPresenter.kt
++++ b/src/android/app/src/main/java/io/github/zortos293/eden/features/settings/ui/SettingsFragmentPresenter.kt
+@@ -528,6 +528,7 @@ class SettingsFragmentPresenter(
+     private fun addGraphicsSettings(sl: ArrayList<SettingsItem>) {
+         sl.apply {
+             add(IntSetting.RENDERER_RESOLUTION.key)
++            add(IntSetting.KODAMA_FPS_CHOICE.key)
+             add(IntSetting.RENDERER_FRAME_SKIP.key)
+             add(IntSetting.RENDERER_VSYNC.key)
+             add(IntSetting.RENDERER_SCALING_FILTER.key)
+diff --git a/src/android/app/src/main/res/values/kodama_fps.xml b/src/android/app/src/main/res/values/kodama_fps.xml
+new file mode 100644
+index 0000000..3582bdb
+--- /dev/null
++++ b/src/android/app/src/main/res/values/kodama_fps.xml
+@@ -0,0 +1,73 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="kodama_fps_title">Frame rate target (Switch 2)</string>
++    <string name="kodama_fps_description">Auto keeps the original game timing. Manual targets cap supported FPS-unlocked titles only; locked games retain native timing. This does not unlock FPS or guarantee performance. Set before launching a game.</string>
++    <string-array name="kodamaFpsChoices">
++        <item>Automatic (game timing)</item>
++        <item>30 FPS</item>
++        <item>31 FPS</item>
++        <item>32 FPS</item>
++        <item>33 FPS</item>
++        <item>34 FPS</item>
++        <item>35 FPS</item>
++        <item>36 FPS</item>
++        <item>37 FPS</item>
++        <item>38 FPS</item>
++        <item>39 FPS</item>
++        <item>40 FPS</item>
++        <item>41 FPS</item>
++        <item>42 FPS</item>
++        <item>43 FPS</item>
++        <item>44 FPS</item>
++        <item>45 FPS</item>
++        <item>46 FPS</item>
++        <item>47 FPS</item>
++        <item>48 FPS</item>
++        <item>49 FPS</item>
++        <item>50 FPS</item>
++        <item>51 FPS</item>
++        <item>52 FPS</item>
++        <item>53 FPS</item>
++        <item>54 FPS</item>
++        <item>55 FPS</item>
++        <item>56 FPS</item>
++        <item>57 FPS</item>
++        <item>58 FPS</item>
++        <item>59 FPS</item>
++        <item>60 FPS</item>
++    </string-array>
++    <integer-array name="kodamaFpsValues">
++        <item>0</item>
++        <item>1</item>
++        <item>2</item>
++        <item>3</item>
++        <item>4</item>
++        <item>5</item>
++        <item>6</item>
++        <item>7</item>
++        <item>8</item>
++        <item>9</item>
++        <item>10</item>
++        <item>11</item>
++        <item>12</item>
++        <item>13</item>
++        <item>14</item>
++        <item>15</item>
++        <item>16</item>
++        <item>17</item>
++        <item>18</item>
++        <item>19</item>
++        <item>20</item>
++        <item>21</item>
++        <item>22</item>
++        <item>23</item>
++        <item>24</item>
++        <item>25</item>
++        <item>26</item>
++        <item>27</item>
++        <item>28</item>
++        <item>29</item>
++        <item>30</item>
++        <item>31</item>
++    </integer-array>
++</resources>
+diff --git a/src/common/settings.h b/src/common/settings.h
+index 35f81b3..05597c9 100644
+--- a/src/common/settings.h
++++ b/src/common/settings.h
+@@ -392,6 +392,13 @@ struct Values {
+                                            true,
+                                            true};
+ 
++#ifdef __ANDROID__
++    // 0 = original automatic pacing; 1..31 = a 30..60 FPS cap for unlocked NX2 titles.
++    // Not runtime-modifiable: use the per-title configuration before boot.
++    SwitchableSetting<int, true> kodama_fps_choice{linkage, 0, 0, 31,
++        "kodama_fps_choice", Category::Renderer, Specialization::Default, true, false};
++#endif
++
+     // Hokkaido: frames left undrawn after each drawn one (0 to 3). A game whose logic advances once
+     // per presented frame keeps its speed when the GPU can't keep up, and shows fewer frames.
+     SwitchableSetting<int, true> frame_skip{linkage,
+diff --git a/src/core/hle/service/nx2_gsv.h b/src/core/hle/service/nx2_gsv.h
+index 4225c78..70e881b 100644
+--- a/src/core/hle/service/nx2_gsv.h
++++ b/src/core/hle/service/nx2_gsv.h
+@@ -2679,7 +2679,13 @@ private:
+         }
+         const u32 forced_fps_limit = Settings::PerTitleEnv("EDEN_NX2_FPS_LIMIT");
+         const u32 fps_limit =
++#ifdef __ANDROID__
++            KodamaFpsLimit(Settings::values.kodama_fps_choice.GetValue(),
++                           process != nullptr && process->IsFrameRateUnlocked(),
++                           forced_fps_limit, Settings::values.fps_limit.GetValue());
++#else
+             forced_fps_limit != 0 ? forced_fps_limit : Settings::values.fps_limit.GetValue();
++#endif
+         // The display starts this session's frames (HostVsync) only for a game whose frame rate
+         // is unlocked, no faster than the FPS limit. A locked game counts vsync events to time
+         // itself, so it keeps the timer's fixed rate.
+diff --git a/src/core/hle/service/nx2_present_pacer.h b/src/core/hle/service/nx2_present_pacer.h
+index 4391510..233aad3 100644
+--- a/src/core/hle/service/nx2_present_pacer.h
++++ b/src/core/hle/service/nx2_present_pacer.h
+@@ -10,6 +10,19 @@
+ 
+ namespace Service {
+ 
++// Kodama: user cap only for titles the loader explicitly marks frame-rate-unlocked.
++// Never alter guest vblank, speed limit, or a locked title's original pacing.
++// Developer per-title environment overrides retain precedence.
++[[nodiscard]] constexpr std::uint32_t KodamaFpsLimit(int choice, bool unlocked,
++                                                     std::uint32_t forced,
++                                                     std::uint32_t original) {
++    if (forced != 0) return forced;
++    if (unlocked && choice >= 1 && choice <= 31) {
++        return static_cast<std::uint32_t>(choice + 29);
++    }
++    return original;
++}
++
+ /**
+  * Returns the interval between paced presents: the vblank the game asked for, lengthened when an
+  * explicit FPS limit is below the rate that vblank allows.
